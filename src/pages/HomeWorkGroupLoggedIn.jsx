@@ -86,11 +86,15 @@ const letters = (v) => String(v || '').toUpperCase().replace(/[^A-D]/g, '')
 // graph questions: how many points the student still has to place (a question may give one point for free)
 const same = (a, b) => a[0] === b[0] && a[1] === b[1]
 const ptText = (p) => `(${p[0]}, ${p[1]})`
-const plotNeed = (q) => 2 - (q.given || []).length
+
+// 'plot'     = line question: place 2 points (minus any given), any two points on the line are accepted
+// 'parabola' = place the vertex plus two other points on y = coef(x - h)^2 + k
+const isGraph = (q) => q.type === 'plot' || q.type === 'parabola'
+const plotNeed = (q) => (q.type === 'parabola' ? 3 : 2 - (q.given || []).length)
 
 const filled = (q, v) => {
     if (!v) return false
-    if (q.type === 'plot') return Array.isArray(v) && v.length === plotNeed(q)
+    if (isGraph(q)) return Array.isArray(v) && v.length === plotNeed(q)
     if (q.type === 'between') return !!(v[0] && v[1])
     if (q.type === 'check')
         return v[0] === 'Correct' || (v[0] === 'Incorrect' && String(v[1] || '').trim() !== '')
@@ -122,12 +126,22 @@ function grade(q, v) {
                 (p) => Math.abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) < 1e-6
             )
         }
+        case 'parabola': {
+            // q.vertex = [h, k], q.coef = a in y = a(x - h)^2 + k
+            // The student must place the vertex plus two other DIFFERENT points, all on the parabola.
+            if (!filled(q, v)) return false
+            const [h, k] = q.vertex
+            const onCurve = (p) => Math.abs(p[1] - (q.coef * (p[0] - h) ** 2 + k)) < 1e-6
+            const distinct = v.every((p, i) => v.findIndex((r) => same(r, p)) === i)
+            return distinct && v.some((p) => same(p, q.vertex)) && v.every(onCurve)
+        }
         default: // tf, cmp, pick
             return v === q.a
     }
 }
 
 const showAnswer = (q, v) => {
+    if (q.type === 'parabola') return v.map(ptText).join(', ')
     if (q.type === 'plot') return [...(q.given || []), ...v].map(ptText).join(' and ')
     if (q.type === 'between') return v.join(' and ')
     if (q.type === 'order') return letters(v).split('').join(', ')
@@ -135,6 +149,7 @@ const showAnswer = (q, v) => {
     return fracTex(String(v))
 }
 const showCorrect = (q) => {
+    if (q.type === 'parabola') return `Vertex ${ptText(q.vertex)} and two other points on the parabola`
     if (q.type === 'plot')
         return q.exact
             ? q.line.map(ptText).join(' and ')
@@ -243,7 +258,8 @@ function clipLine(p, d, b) {
 //   given: points drawn hollow (locked),
 //   pts:   the student's points (filled),
 //   line:  [p1, p2], line drawn solid through two points, extended to the edges of the grid,
-//   key:   [p1, p2], correct line drawn dashed (results + downloads only)
+//   key:   [p1, p2], correct line drawn dashed (results + downloads only),
+//   curveKey: { h, k, a }, correct parabola y = a(x - h)^2 + k drawn dashed (results + downloads only)
 // }
 function graphSvg(spec, o = {}) {
     const { g, W, H, PL, PT, PW, PH, xc, yc, X, Y } = graphGeom(spec)
@@ -280,6 +296,23 @@ function graphSvg(spec, o = {}) {
             ? 'stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"'
             : 'stroke-width="3" style="stroke:var(--hgt-ac,#0b7a8c)"'}/>`
     }
+    // dashed parabola y = a(x - h)^2 + k, sampled across the grid and broken wherever it leaves the box
+    const curve = (c) => {
+        if (!c) return ''
+        let d = ''
+        let pen = false
+        for (let i = 0; i <= 160; i++) {
+            const x = g.xmin + ((g.xmax - g.xmin) * i) / 160
+            const y = c.a * (x - c.h) ** 2 + c.k
+            if (y < g.ymin || y > g.ymax) {
+                pen = false
+                continue
+            }
+            d += `${pen ? 'L' : 'M'}${X(x).toFixed(1)} ${Y(y).toFixed(1)}`
+            pen = true
+        }
+        return d ? `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"/>` : ''
+    }
     const dot = (p, hollow) => {
         const px = X(p[0])
         const py = Y(p[1])
@@ -292,16 +325,22 @@ function graphSvg(spec, o = {}) {
         )
     }
 
-    s += line(o.key, true) + line(o.line, false)
+    s += curve(o.curveKey) + line(o.key, true) + line(o.line, false)
         ; (o.given || []).forEach((p) => (s += dot(p, true)))
         ; (o.pts || []).forEach((p) => (s += dot(p, false)))
     return s + '</svg>'
 }
 
-// the interactive plot figure: given points + student's points, with the line drawn once two points exist
+// the interactive plot figure: given points + student's points, with the line drawn once two points exist.
+// Parabola questions just show the student's points; the correct curve appears (dashed) once reveal is true.
 const plotSvg = (q, v, reveal) => {
     const given = q.given || []
     const pts = Array.isArray(v) ? v : []
+    if (q.type === 'parabola')
+        return graphSvg(q, {
+            pts,
+            curveKey: reveal ? { h: q.vertex[0], k: q.vertex[1], a: q.coef } : null,
+        })
     const both = [...given, ...pts]
     return graphSvg(q, { given, pts, line: both.length === 2 ? both : null, key: reveal ? q.line : null })
 }
@@ -501,6 +540,7 @@ function buildDownload(Q, hw, res) {
             num: '______', frac: '______', est: '______', between: '____ and ____', cmp: '____',
             pick: '____', order: '__________', tf: 'Yes / No', check: 'Correct / Incorrect: ______',
             plot: 'Plot on the grid below',
+            parabola: 'Plot the vertex and two other points on the grid below',
         }[q.type]
         const answerLine = r
             ? `Your answer: ${esc(filled(q, r.v) ? plain(showAnswer(q, r.v)) : '(blank)')} &nbsp; <b>${r.ok ? '✓ Correct' : '✗ Correct answer: ' + esc(plain(showCorrect(q)))
@@ -513,7 +553,7 @@ function buildDownload(Q, hw, res) {
         const why = r && q.why ? `<p><i>${esc(plain(q.why))}</i></p>` : ''
         const fig = q.tri ? `<div class="fig">${triangle(q.tri)}</div>` : ''
         const nl = q.nl && (q.type === 'pick' || res) ? `<div class="fig">${numberLine(q.nl.min, q.nl.max, q.nl.pts)}</div>` : ''
-        const graph = q.type === 'plot'
+        const graph = isGraph(q)
             ? `<div class="fig">${plotSvg(q, r ? r.v : null, !!r)}</div>`
             : q.graph ? `<div class="fig">${staticSvg(q)}</div>` : ''
         const shape = q.shape ? `<div class="fig">${shapeSvg(q.shape)}</div>` : ''
@@ -560,8 +600,9 @@ const OPTIONS = {
 }
 
 // Click the grid to place points (they snap to the nearest grid intersection).
-// Once there are two points (given + placed) a line is drawn through them.
-// Click a placed point to remove it. If the student clicks a third spot, the oldest placed point is replaced.
+// Line questions: once there are two points (given + placed) a line is drawn through them.
+// Parabola questions: the student places 3 points (the vertex plus two others); no curve is drawn until results.
+// Click a placed point to remove it. If the student clicks one spot too many, the oldest placed point is replaced.
 // The answer stored for the question is just the array of points the student placed, e.g. [[0, -3], [2, 5]]
 function GraphField({ q, value, onChange }) {
     const need = plotNeed(q)
@@ -592,7 +633,7 @@ function GraphField({ q, value, onChange }) {
             <p className="hgt-sub">
                 {left > 0
                     ? `Click the grid to place ${left} more point${left > 1 ? 's' : ''}.`
-                    : 'Line drawn. Click a point to remove it, or click another spot to replace the oldest point.'}
+                    : `${q.type === 'parabola' ? 'All points placed.' : 'Line drawn.'} Click a point to remove it, or click another spot to replace the oldest point.`}
                 {pts.length > 0 && <> Your points: {pts.map(ptText).join(', ')}</>}
             </p>
             {pts.length > 0 && (
@@ -609,7 +650,7 @@ function Field({ q, value, onChange }) {
     // Multiple-choice questions use the "order" type with a one-letter answer
     const singleLetter = type === 'order' && String(q.a).length === 1
 
-    if (type === 'plot') return <GraphField q={q} value={value} onChange={onChange} />
+    if (isGraph(q)) return <GraphField q={q} value={value} onChange={onChange} />
 
     if (type === 'between') {
         const v = value || ['', '']
@@ -756,8 +797,8 @@ const Worksheet = ({ homework, onExit }) => {
                             {q.nl && (q.rev || q.type === 'pick') && <Figure className="hgt-nl" svg={numberLine(q.nl.min, q.nl.max, q.nl.pts)} />}
                             {q.graph && <Figure className="hgt-graph" svg={staticSvg(q)} />}
                             {q.shape && <Figure className="hgt-fig" svg={shapeSvg(q.shape)} />}
-                            {/* student's line is solid, the correct line is dashed */}
-                            {q.type === 'plot' && <Figure className="hgt-graph" svg={plotSvg(q, v, true)} />}
+                            {/* student's points are filled; the correct line or parabola is dashed */}
+                            {isGraph(q) && <Figure className="hgt-graph" svg={plotSvg(q, v, true)} />}
                         </div>
                     ))}
                 </div>
