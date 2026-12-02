@@ -4,8 +4,6 @@ import axios from "axios";
 
 const API_BASE = import.meta.env.VITE_ENVIRONMENT == "DEVELOPMENT" ? "http://localhost:3000" : import.meta.env.VITE_API_BASE_URL;
 
-console.log("API_BASE:", API_BASE);
-
 
 const PRIMARY = "#4441c4";
 const BORDER = "#c7c4d6";
@@ -26,6 +24,16 @@ const ENROLLMENT_LABELS = {
 };
 
 const MESSAGE_STAGES = ["new_lead", "in_conversation"];
+
+function fmtDateTime(iso) {
+    if (!iso) return "—";
+    return new Date(iso).toLocaleString("en-CA", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+    });
+}
 
 // ---------- lead rules (the stat boxes and the table filters share these) ----------
 const isEnrolled = (l) => !!l.enrollment_type;
@@ -498,8 +506,13 @@ const TrackLeads = () => {
                                                         </div>
                                                         <div className="mt-1 text-xs text-slate-600">
                                                             {seq.sent} of {seq.total} emails sent
-                                                            {l.last_sent_at ? `, last ${timeAgo(l.last_sent_at)}` : ""}
+                                                            {l.last_sent_at ? ` · Last: ${timeAgo(l.last_sent_at)} (${fmtDateTime(l.last_sent_at)})` : ""}
                                                         </div>
+                                                        {(l.last_email_name || l.last_email_template) && (
+                                                            <div className="mt-0.5 text-xs text-slate-500">
+                                                                Last email: {l.last_email_name || l.last_email_template}
+                                                            </div>
+                                                        )}
                                                     </>
                                                 )}
                                                 {seq.key === "running" && l.next_step && (
