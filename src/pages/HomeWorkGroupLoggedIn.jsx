@@ -11,15 +11,13 @@ const API_BASE =
         ? 'http://localhost:3000'
         : 'https://mathamagic-backend.vercel.app'
 
-// GRADE 8: 
+// GRADE 8:
 // CODES: FRAC8, FDP8, DECOPS8, GEOM8, GEOM8B
 
+// GRADE 9
+// CODES: SQRT9 , EXPO9, POLY9
 
-// GRADE 9 
-//CODES: SQRT9 , EXPO9, POLY9
-
-
-//  GRADE 10 
+// GRADE 10
 // CODES: SLOPE10 (4.1), ROC10 (4.2), LINFN10 (4.3)
 
 /* ---------- helpers ---------- */
@@ -96,6 +94,7 @@ const filled = (q, v) => {
     if (!v) return false
     if (isGraph(q)) return Array.isArray(v) && v.length === plotNeed(q)
     if (q.type === 'between') return !!(v[0] && v[1])
+    if (q.type === 'two') return Array.isArray(v) && String(v[0] || '').trim() !== '' && String(v[1] || '').trim() !== ''
     if (q.type === 'check')
         return v[0] === 'Correct' || (v[0] === 'Incorrect' && String(v[1] || '').trim() !== '')
     return String(v).trim() !== ''
@@ -109,6 +108,17 @@ function grade(q, v) {
             return Math.abs(toNumber(v) - toNumber(q.a)) <= (q.tol || 1e-6)
         case 'between':
             return !!v && Number(v[0]) === q.a[0] && Number(v[1]) === q.a[1]
+        case 'two': {
+            if (!filled(q, v)) return false
+            const tol = q.tol || 0.15
+            const u0 = toNumber(v[0])
+            const u1 = toNumber(v[1])
+            const [a0, a1] = q.a.map(toNumber)
+            return (
+                (Math.abs(u0 - a0) <= tol && Math.abs(u1 - a1) <= tol) ||
+                (Math.abs(u0 - a1) <= tol && Math.abs(u1 - a0) <= tol)
+            )
+        }
         case 'order':
             return letters(v) === q.a
         case 'check':
@@ -144,10 +154,12 @@ const showAnswer = (q, v) => {
     if (q.type === 'parabola') return v.map(ptText).join(', ')
     if (q.type === 'plot') return [...(q.given || []), ...v].map(ptText).join(' and ')
     if (q.type === 'between') return v.join(' and ')
+    if (q.type === 'two') return `${v[0]} and ${v[1]}`
     if (q.type === 'order') return letters(v).split('').join(', ')
     if (q.type === 'check') return v[0] === 'Correct' ? 'Correct' : `Incorrect, should be ${v[1]}`
     return fracTex(String(v))
 }
+
 const showCorrect = (q) => {
     if (q.type === 'parabola') return `Vertex ${ptText(q.vertex)} and two other points on the parabola`
     if (q.type === 'plot')
@@ -155,6 +167,7 @@ const showCorrect = (q) => {
             ? q.line.map(ptText).join(' and ')
             : `Any two points on the line through ${q.line.map(ptText).join(' and ')}`
     if (q.type === 'between') return q.a.join(' and ')
+    if (q.type === 'two') return `${q.a[0]} and ${q.a[1]}`
     if (q.type === 'order') return q.a.split('').join(', ')
     if (q.type === 'check') return q.a === 'Correct' ? 'Correct' : `Incorrect, should be ${q.fix}`
     if (q.type === 'frac') return fracTex(q.a)
@@ -207,27 +220,22 @@ function triangle(t) {
 
 /* ---------- coordinate grid (graph questions) ---------- */
 
-// Default grid is -6..6 on both axes. A question can override any of this with q.grid, e.g.
-// { xmin: 0, xmax: 10, ymin: 0, ymax: 30000, ystep: 2500, xlabel: 'Years', ylabel: 'Value ($)' }
-// Every grid line is a spot the student can click, so points must sit on a multiple of xstep / ystep.
 const GRID = { xmin: -6, xmax: 6, ymin: -6, ymax: 6, xstep: 1, ystep: 1 }
 
-// Geometry shared by drawing and click-snapping. spec = anything with an optional .grid
 function graphGeom(spec) {
     const g = { ...GRID, ...(spec.grid || {}) }
     const W = 380
     const H = 368
-    const PL = 56 // room for y labels
+    const PL = 56
     const PR = 16
     const PT = 16
-    const PB = 44 // room for x labels
+    const PB = 44
     const PW = W - PL - PR
     const PH = H - PT - PB
-    const xc = Math.round((g.xmax - g.xmin) / g.xstep) // number of cells across
+    const xc = Math.round((g.xmax - g.xmin) / g.xstep)
     const yc = Math.round((g.ymax - g.ymin) / g.ystep)
     const X = (v) => PL + ((v - g.xmin) / (g.xmax - g.xmin)) * PW
     const Y = (v) => PT + PH - ((v - g.ymin) / (g.ymax - g.ymin)) * PH
-    // svg pixel -> nearest grid intersection (null if the click was outside the grid)
     const snap = (px, py) => {
         if (px < PL - 12 || px > PL + PW + 12 || py < PT - 12 || py > PT + PH + 12) return null
         const cx = Math.min(xc, Math.max(0, Math.round(((px - PL) / PW) * xc)))
@@ -237,7 +245,6 @@ function graphGeom(spec) {
     return { g, W, H, PL, PT, PW, PH, xc, yc, X, Y, snap }
 }
 
-// Extends the line through point p with direction d until it leaves the grid box b (Liang-Barsky clipping)
 function clipLine(p, d, b) {
     let t0 = -Infinity
     let t1 = Infinity
@@ -254,19 +261,11 @@ function clipLine(p, d, b) {
     return [[p[0] + t0 * d[0], p[1] + t0 * d[1]], [p[0] + t1 * d[0], p[1] + t1 * d[1]]]
 }
 
-// o = {
-//   given: points drawn hollow (locked),
-//   pts:   the student's points (filled),
-//   line:  [p1, p2], line drawn solid through two points, extended to the edges of the grid,
-//   key:   [p1, p2], correct line drawn dashed (results + downloads only),
-//   curveKey: { h, k, a }, correct parabola y = a(x - h)^2 + k drawn dashed (results + downloads only)
-// }
 function graphSvg(spec, o = {}) {
     const { g, W, H, PL, PT, PW, PH, xc, yc, X, Y } = graphGeom(spec)
     const n = (v) => String(Number(v.toFixed(6)))
-    const sx = Math.ceil((xc + 1) / 13) // label every n-th grid line so long axes stay readable
+    const sx = Math.ceil((xc + 1) / 13)
     const sy = Math.ceil((yc + 1) / 13)
-    // inline sizing so the graph shows even if .hgt-graph has no CSS yet
     let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="display:block;width:100%;max-width:${W}px;height:auto" role="img" aria-label="Coordinate grid">`
 
     for (let i = 0; i <= xc; i++) {
@@ -281,7 +280,6 @@ function graphSvg(spec, o = {}) {
         s += `<line x1="${PL}" x2="${PL + PW}" y1="${py}" y2="${py}" stroke="currentColor" stroke-opacity=".18"/>`
         if (i % sy === 0) s += `<text x="${PL - 8}" y="${(Y(v) + 4).toFixed(1)}" text-anchor="end" font-size="12" fill="currentColor">${n(v)}</text>`
     }
-    // axes (only drawn when 0 is inside the grid) and a frame
     if (g.xmin <= 0 && g.xmax >= 0) s += `<line x1="${X(0).toFixed(1)}" x2="${X(0).toFixed(1)}" y1="${PT}" y2="${PT + PH}" stroke="currentColor" stroke-width="2"/>`
     if (g.ymin <= 0 && g.ymax >= 0) s += `<line x1="${PL}" x2="${PL + PW}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}" stroke="currentColor" stroke-width="2"/>`
     s += `<rect x="${PL}" y="${PT}" width="${PW}" height="${PH}" fill="none" stroke="currentColor" stroke-opacity=".5"/>`
@@ -296,7 +294,6 @@ function graphSvg(spec, o = {}) {
             ? 'stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"'
             : 'stroke-width="3" style="stroke:var(--hgt-ac,#0b7a8c)"'}/>`
     }
-    // dashed parabola y = a(x - h)^2 + k, sampled across the grid and broken wherever it leaves the box
     const curve = (c) => {
         if (!c) return ''
         let d = ''
@@ -331,8 +328,6 @@ function graphSvg(spec, o = {}) {
     return s + '</svg>'
 }
 
-// the interactive plot figure: given points + student's points, with the line drawn once two points exist.
-// Parabola questions just show the student's points; the correct curve appears (dashed) once reveal is true.
 const plotSvg = (q, v, reveal) => {
     const given = q.given || []
     const pts = Array.isArray(v) ? v : []
@@ -345,21 +340,9 @@ const plotSvg = (q, v, reveal) => {
     return graphSvg(q, { given, pts, line: both.length === 2 ? both : null, key: reveal ? q.line : null })
 }
 
-// a read-only graph for "find the slope / intercept of this line" questions
-// q.graph = { grid?, pts: [[x, y], ...] (points marked on the line), line: [p1, p2] }
 const staticSvg = (q) => graphSvg(q.graph, { given: q.graph.pts, line: q.graph.line })
 
-/* ---------- geometry diagrams: prisms, parallelogram, triangle, circle ---------- */
-
-// A question opts in with q.shape = { kind, ...sizes, labels }
-//   rprism        { l, w, h, labels: { l, w, h } }                 rectangular prism
-//   tprism        { b, h, len, right?, labels: { b, h, s, l } }    triangular prism (right: true = right-angle ends)
-//   parallelogram { b, h, labels: { b, h, s } }
-//   triangle      { b, h, apex?, labels: { b, h } }                apex 0 = right triangle, default 0.4
-//   circle        { show?: 'r' | 'd', labels: { r, d } }
-//   cylinder      { r, h, show?: 'r' | 'd', labels: { r, d, h } }   (r and h only set the proportions)
-// The numbers only set the proportions of the drawing. The text students read comes from labels,
-// so use '?' for an unknown side, e.g. labels: { h: '? cm' }.
+/* ---------- geometry diagrams ---------- */
 
 const FIG_W = 300
 const FIG_H = 200
@@ -371,7 +354,6 @@ const fseg = (a, b, dashed) =>
     `<line x1="${fx(a[0])}" y1="${fx(a[1])}" x2="${fx(b[0])}" y2="${fx(b[1])}" stroke="currentColor" stroke-width="2"${dashed ? ' stroke-dasharray="5 4" stroke-opacity=".7"' : ''}/>`
 const fpoly = (pts, op) =>
     `<polygon points="${pts.map((p) => fx(p[0]) + ',' + fx(p[1])).join(' ')}" fill-opacity="${op}" style="fill:var(--hgt-ac,#0b7a8c)" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>`
-// small right-angle square at corner p; sx and sy are +1 or -1 and point into the shape
 const fsquare = (p, sx, sy) =>
     `<path d="M${fx(p[0] + sx * 9)} ${fx(p[1])}L${fx(p[0] + sx * 9)} ${fx(p[1] + sy * 9)}L${fx(p[0])} ${fx(p[1] + sy * 9)}" fill="none" stroke="currentColor"/>`
 
@@ -395,7 +377,7 @@ function rPrismFig(s) {
     const D2 = o(D)
     return (
         fpoly([D, C, C2, D2], 0.08) + fpoly([B, B2, C2, C], 0.22) + fpoly([A, B, C, D], 0.12) +
-        fseg(A, A2, true) + fseg(A2, B2, true) + fseg(A2, D2, true) + // hidden edges
+        fseg(A, A2, true) + fseg(A2, B2, true) + fseg(A2, D2, true) +
         ftext(L.l, x0 + fw / 2, y0 + 18) +
         ftext(L.h, x0 - 8, y0 - fh / 2 + 5, 'end') +
         ftext(L.w, B[0] + dx / 2 + 8, B[1] - dy / 2 + 16, 'start')
@@ -421,7 +403,7 @@ function tPrismFig(s) {
     const faceMid = [(T[0] + Q[0]) / 2 + dx / 2, (T[1] + Q[1]) / 2 - dy / 2]
     let g =
         fpoly([T, Q, Q2, T2], 0.22) + fpoly([P, Q, T], 0.12) +
-        fseg(P, P2, true) + fseg(P2, Q2, true) + fseg(P2, T2, true) // hidden edges
+        fseg(P, P2, true) + fseg(P2, Q2, true) + fseg(P2, T2, true)
     if (s.right) {
         g += fsquare(P, 1, -1) + ftext(L.h, x0 - 8, y0 - th / 2 + 5, 'end')
     } else {
@@ -455,7 +437,6 @@ function parallelogramFig(s) {
     )
 }
 
-// named areaTriangleFig because triangle() above already draws the right triangle used in other worksheets
 function areaTriangleFig(s) {
     const L = s.labels || {}
     const apex = s.apex === undefined ? 0.4 : s.apex
@@ -517,6 +498,99 @@ function cylinderFig(s) {
     )
 }
 
+function angleArc(A, B, C, label, r = 22) {
+    if (!label) return ''
+    const a1 = Math.atan2(A[1] - B[1], A[0] - B[0])
+    const a2 = Math.atan2(C[1] - B[1], C[0] - B[0])
+    let diff = a2 - a1
+    while (diff <= -Math.PI) diff += 2 * Math.PI
+    while (diff > Math.PI) diff -= 2 * Math.PI
+    const p1 = [B[0] + r * Math.cos(a1), B[1] + r * Math.sin(a1)]
+    const p2 = [B[0] + r * Math.cos(a2), B[1] + r * Math.sin(a2)]
+    const sweep = diff > 0 ? 1 : 0
+    const mid = a1 + diff / 2
+    const lr = r + 14
+    const lx = B[0] + lr * Math.cos(mid)
+    const ly = B[1] + lr * Math.sin(mid) + 4
+    return (
+        `<path d="M${fx(p1[0])} ${fx(p1[1])} A${r} ${r} 0 0 ${sweep} ${fx(p2[0])} ${fx(p2[1])}" fill="none" stroke="currentColor" stroke-width="1.5"/>` +
+        `<text x="${fx(lx)}" y="${fx(ly)}" text-anchor="middle" font-size="12" fill="currentColor">${esc(label)}</text>`
+    )
+}
+
+function sideLabel(P1, P2, P3, text, dist = 14) {
+    if (!text) return ''
+    const mx = (P1[0] + P2[0]) / 2
+    const my = (P1[1] + P2[1]) / 2
+    const dx = P2[0] - P1[0]
+    const dy = P2[1] - P1[1]
+    const len = Math.hypot(dx, dy) || 1
+    let nx = -dy / len
+    let ny = dx / len
+    if (nx * (P3[0] - mx) + ny * (P3[1] - my) > 0) {
+        nx = -nx
+        ny = -ny
+    }
+    return `<text x="${fx(mx + nx * dist)}" y="${fx(my + ny * dist + 4)}" text-anchor="middle" font-size="13" fill="currentColor">${esc(text)}</text>`
+}
+
+function vertexLabel(V, opp1, opp2, text, dist = 15) {
+    if (!text) return ''
+    const cx = (opp1[0] + opp2[0]) / 2
+    const cy = (opp1[1] + opp2[1]) / 2
+    const dx = V[0] - cx
+    const dy = V[1] - cy
+    const len = Math.hypot(dx, dy) || 1
+    return `<text x="${fx(V[0] + (dx / len) * dist)}" y="${fx(V[1] + (dy / len) * dist + 4)}" text-anchor="middle" font-size="14" font-weight="700" fill="currentColor">${esc(text)}</text>`
+}
+
+function obliqueFig(s) {
+    const [A, B, C] = s.pts
+    const v = s.v || []
+    const sd = s.sides || []
+    const ang = s.angles || []
+    let g = fpoly([A, B, C], 0.14)
+    if (s.alt) {
+        g += fseg(C, s.alt, true)
+    }
+    g +=
+        angleArc(B, A, C, ang[0]) +
+        angleArc(C, B, A, ang[1]) +
+        angleArc(A, C, B, ang[2]) +
+        sideLabel(A, B, C, sd[0]) +
+        sideLabel(B, C, A, sd[1]) +
+        sideLabel(C, A, B, sd[2]) +
+        vertexLabel(A, B, C, v[0]) +
+        vertexLabel(B, A, C, v[1]) +
+        vertexLabel(C, A, B, v[2])
+    return g
+}
+
+function twotriFig(s) {
+    const [A, B, C, D] = s.pts
+    const v = s.v || []
+    const sd = s.sides || {}
+    const ang = s.angles || {}
+    let g = fpoly([A, B, C], 0.14) + fpoly([B, D, C], 0.08)
+    g +=
+        angleArc(B, A, C, ang.bac) +
+        angleArc(C, B, A, ang.abc) +
+        angleArc(A, C, B, ang.acb) +
+        angleArc(D, B, C, ang.dbc) +
+        angleArc(B, C, D, ang.dcb) +
+        angleArc(B, D, C, ang.bdc) +
+        sideLabel(A, B, C, sd.ab) +
+        sideLabel(C, A, B, sd.ca) +
+        sideLabel(B, D, C, sd.bd) +
+        sideLabel(D, C, B, sd.cd) +
+        (sd.bc ? `<text x="${fx((B[0] + C[0]) / 2 + 8)}" y="${fx((B[1] + C[1]) / 2)}" font-size="12" fill="currentColor">${esc(sd.bc)}</text>` : '') +
+        vertexLabel(A, B, C, v[0]) +
+        vertexLabel(B, A, D, v[1]) +
+        vertexLabel(C, A, D, v[2]) +
+        vertexLabel(D, B, C, v[3])
+    return g
+}
+
 const FIGS = {
     rprism: rPrismFig,
     tprism: tPrismFig,
@@ -524,6 +598,8 @@ const FIGS = {
     triangle: areaTriangleFig,
     circle: circleFig,
     cylinder: cylinderFig,
+    oblique: obliqueFig,
+    twotri: twotriFig,
 }
 
 const shapeSvg = (s) =>
@@ -537,7 +613,7 @@ function buildDownload(Q, hw, res) {
     const rows = Q.map((q, i) => {
         const r = res && res[i]
         const blank = {
-            num: '______', frac: '______', est: '______', between: '____ and ____', cmp: '____',
+            num: '______', frac: '______', est: '______', between: '____ and ____', two: '____ and ____', cmp: '____',
             pick: '____', order: '__________', tf: 'Yes / No', check: 'Correct / Incorrect: ______',
             plot: 'Plot on the grid below',
             parabola: 'Plot the vertex and two other points on the grid below',
@@ -599,11 +675,6 @@ const OPTIONS = {
     check: ['Correct', 'Incorrect'],
 }
 
-// Click the grid to place points (they snap to the nearest grid intersection).
-// Line questions: once there are two points (given + placed) a line is drawn through them.
-// Parabola questions: the student places 3 points (the vertex plus two others); no curve is drawn until results.
-// Click a placed point to remove it. If the student clicks one spot too many, the oldest placed point is replaced.
-// The answer stored for the question is just the array of points the student placed, e.g. [[0, -3], [2, 5]]
 function GraphField({ q, value, onChange }) {
     const need = plotNeed(q)
     const pts = Array.isArray(value) ? value : []
@@ -647,7 +718,6 @@ function GraphField({ q, value, onChange }) {
 
 function Field({ q, value, onChange }) {
     const { type } = q
-    // Multiple-choice questions use the "order" type with a one-letter answer
     const singleLetter = type === 'order' && String(q.a).length === 1
 
     if (isGraph(q)) return <GraphField q={q} value={value} onChange={onChange} />
@@ -659,6 +729,16 @@ function Field({ q, value, onChange }) {
                 <input value={v[0]} inputMode="numeric" aria-label="Lower whole number" onChange={(e) => onChange([e.target.value, v[1]])} />{' '}
                 and{' '}
                 <input value={v[1]} inputMode="numeric" aria-label="Upper whole number" onChange={(e) => onChange([v[0], e.target.value])} />
+            </span>
+        )
+    }
+    if (type === 'two') {
+        const v = value || ['', '']
+        return (
+            <span>
+                <input value={v[0]} inputMode="decimal" placeholder="1st value" aria-label="First value" onChange={(e) => onChange([e.target.value, v[1]])} />{' '}
+                and{' '}
+                <input value={v[1]} inputMode="decimal" placeholder="2nd value" aria-label="Second value" onChange={(e) => onChange([v[0], e.target.value])} />
             </span>
         )
     }
@@ -718,8 +798,8 @@ const Worksheet = ({ homework, onExit }) => {
     const [answers, setAnswers] = useState({})
     const [notes, setNotes] = useState({})
     const [results, setResults] = useState(null)
-    const [saveStatus, setSaveStatus] = useState('idle') // idle | saving | saved | error
-    const [saveError, setSaveError] = useState('') // reason from the server, shown when saving fails
+    const [saveStatus, setSaveStatus] = useState('idle')
+    const [saveError, setSaveError] = useState('')
 
     const setAnswer = (i, v) => setAnswers((a) => ({ ...a, [i]: v }))
     const setNote = (i, v) => setNotes((n) => ({ ...n, [i]: v }))
@@ -757,7 +837,6 @@ const Worksheet = ({ homework, onExit }) => {
         window.scrollTo(0, 0)
     }
 
-    /* results screen */
     if (results) {
         const score = results.filter((r) => r.ok).length
         const pct = Math.round((100 * score) / Q.length)
@@ -797,7 +876,6 @@ const Worksheet = ({ homework, onExit }) => {
                             {q.nl && (q.rev || q.type === 'pick') && <Figure className="hgt-nl" svg={numberLine(q.nl.min, q.nl.max, q.nl.pts)} />}
                             {q.graph && <Figure className="hgt-graph" svg={staticSvg(q)} />}
                             {q.shape && <Figure className="hgt-fig" svg={shapeSvg(q.shape)} />}
-                            {/* student's points are filled; the correct line or parabola is dashed */}
                             {isGraph(q) && <Figure className="hgt-graph" svg={plotSvg(q, v, true)} />}
                         </div>
                     ))}
@@ -806,7 +884,6 @@ const Worksheet = ({ homework, onExit }) => {
         )
     }
 
-    /* worksheet screen */
     return (
         <div className="hgt">
             <h1>Grade {homework.grade}: {homework.topic_name}</h1>
@@ -853,7 +930,7 @@ const Worksheet = ({ homework, onExit }) => {
 const HomeworkGroupLoggedIn = () => {
     const [codeInput, setCodeInput] = useState('')
     const [homework, setHomework] = useState(null)
-    const [status, setStatus] = useState('idle') // idle | loading | ready | missing | error
+    const [status, setStatus] = useState('idle')
     const [triedCode, setTriedCode] = useState('')
 
     const loadHomework = async (e) => {

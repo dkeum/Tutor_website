@@ -5,19 +5,19 @@ import 'katex/dist/katex.min.css'
 import './HomeworkGroupTutoring.css'
 import { supabase } from '../db/supabaseclient' // <- adjust to wherever your browser Supabase client lives
 
-// GRADE 8: 
-// CODES: FRAC8
+// GRADE 8:
+// CODES: FRAC8, FDP8, DECOPS8, GEOM8, GEOM8B
 
+// GRADE 9
+// CODES: SQRT9 , EXPO9, POLY9
 
-// GRADE 9 
-//CODES: SQRT9 , EXPO9, 
-
-
-//  GRADE 10 
+// GRADE 10
+// CODES: SLOPE10 (4.1), ROC10 (4.2), LINFN10 (4.3)
 
 /* ---------- helpers ---------- */
 
 // Renders text with inline LaTeX, e.g. "Round $\sqrt{40}$ to the nearest tenth."
+// NOTE: a literal dollar sign in question text will be read as the start of LaTeX, so write "dollars" instead of "$".
 const Tex = ({ text }) => (
     <>
         {String(text)
@@ -49,26 +49,46 @@ const plain = (t) =>
         .replace(/\\dfrac\{([^}]*)\}\{([^}]*)\}/g, '($1/$2)')
         .replace(/\\sqrt\{([^}]*)\}/g, '√($1)')
         .replace(/\\approx/g, '≈')
+        .replace(/\\text\{([^}]*)\}/g, '$1')
+        .replace(/\\pi/g, 'π')
+        .replace(/\\times/g, '×')
+        .replace(/\^2/g, '²')
         .replace(/\$/g, '')
 
 const esc = (s) =>
     String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
-// Accepts "1.5", "3/4" and "2 3/4"
+// Accepts "1.5", "3/4", "2 3/4", negatives such as "-3/4", and "2,750" / "$11.50"
 const toNumber = (s) => {
-    s = String(s).trim().replace(',', '.')
-    let m = s.match(/^(\d+)\s+(\d+)\s*\/\s*(\d+)$/)
-    if (m) return Number(m[1]) + Number(m[2]) / Number(m[3])
-    m = s.match(/^(\d+)\s*\/\s*(\d+)$/)
+    s = String(s)
+        .trim()
+        .replace('−', '-') // typographic minus
+        .replace(/^\$/, '')
+        .replace(/(\d),(\d{3})(?!\d)/g, '$1$2') // thousands separator
+        .replace(',', '.')
+    let m = s.match(/^(-?)(\d+)\s+(\d+)\s*\/\s*(\d+)$/)
+    if (m) return (m[1] ? -1 : 1) * (Number(m[2]) + Number(m[3]) / Number(m[4]))
+    m = s.match(/^(-?\d+)\s*\/\s*(\d+)$/)
     if (m) return Number(m[1]) / Number(m[2])
     return s === '' ? NaN : Number(s)
 }
 
 const letters = (v) => String(v || '').toUpperCase().replace(/[^A-D]/g, '')
 
+// graph questions: how many points the student still has to place (a question may give one point for free)
+const same = (a, b) => a[0] === b[0] && a[1] === b[1]
+const ptText = (p) => `(${p[0]}, ${p[1]})`
+
+// 'plot'     = line question: place 2 points (minus any given), any two points on the line are accepted
+// 'parabola' = place the vertex plus two other points on y = coef(x - h)^2 + k
+const isGraph = (q) => q.type === 'plot' || q.type === 'parabola'
+const plotNeed = (q) => (q.type === 'parabola' ? 3 : 2 - (q.given || []).length)
+
 const filled = (q, v) => {
     if (!v) return false
+    if (isGraph(q)) return Array.isArray(v) && v.length === plotNeed(q)
     if (q.type === 'between') return !!(v[0] && v[1])
+    if (q.type === 'two') return Array.isArray(v) && String(v[0] || '').trim() !== '' && String(v[1] || '').trim() !== ''
     if (q.type === 'check')
         return v[0] === 'Correct' || (v[0] === 'Incorrect' && String(v[1] || '').trim() !== '')
     return String(v).trim() !== ''
@@ -82,23 +102,66 @@ function grade(q, v) {
             return Math.abs(toNumber(v) - toNumber(q.a)) <= (q.tol || 1e-6)
         case 'between':
             return !!v && Number(v[0]) === q.a[0] && Number(v[1]) === q.a[1]
+        case 'two': {
+            if (!filled(q, v)) return false
+            const tol = q.tol || 0.15
+            const u0 = toNumber(v[0])
+            const u1 = toNumber(v[1])
+            const [a0, a1] = q.a.map(toNumber)
+            return (
+                (Math.abs(u0 - a0) <= tol && Math.abs(u1 - a1) <= tol) ||
+                (Math.abs(u0 - a1) <= tol && Math.abs(u1 - a0) <= tol)
+            )
+        }
         case 'order':
             return letters(v) === q.a
         case 'check':
             return !!v && v[0] === q.a && (q.a === 'Correct' || Math.abs(toNumber(v[1]) - q.fix) <= 0.001)
+        case 'plot': {
+            // q.line = two points on the target line.
+            // Default: ANY two different points on that line are accepted.
+            // q.exact = true: the student must plot exactly the two points in q.line.
+            if (!filled(q, v)) return false
+            const pts = [...(q.given || []), ...v]
+            if (same(pts[0], pts[1])) return false
+            if (q.exact) return q.line.every((t) => pts.some((p) => same(p, t)))
+            const [a, b] = q.line
+            return pts.every(
+                (p) => Math.abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) < 1e-6
+            )
+        }
+        case 'parabola': {
+            // q.vertex = [h, k], q.coef = a in y = a(x - h)^2 + k
+            // The student must place the vertex plus two other DIFFERENT points, all on the parabola.
+            if (!filled(q, v)) return false
+            const [h, k] = q.vertex
+            const onCurve = (p) => Math.abs(p[1] - (q.coef * (p[0] - h) ** 2 + k)) < 1e-6
+            const distinct = v.every((p, i) => v.findIndex((r) => same(r, p)) === i)
+            return distinct && v.some((p) => same(p, q.vertex)) && v.every(onCurve)
+        }
         default: // tf, cmp, pick
             return v === q.a
     }
 }
 
 const showAnswer = (q, v) => {
+    if (q.type === 'parabola') return v.map(ptText).join(', ')
+    if (q.type === 'plot') return [...(q.given || []), ...v].map(ptText).join(' and ')
     if (q.type === 'between') return v.join(' and ')
+    if (q.type === 'two') return `${v[0]} and ${v[1]}`
     if (q.type === 'order') return letters(v).split('').join(', ')
     if (q.type === 'check') return v[0] === 'Correct' ? 'Correct' : `Incorrect, should be ${v[1]}`
     return fracTex(String(v))
 }
+
 const showCorrect = (q) => {
+    if (q.type === 'parabola') return `Vertex ${ptText(q.vertex)} and two other points on the parabola`
+    if (q.type === 'plot')
+        return q.exact
+            ? q.line.map(ptText).join(' and ')
+            : `Any two points on the line through ${q.line.map(ptText).join(' and ')}`
     if (q.type === 'between') return q.a.join(' and ')
+    if (q.type === 'two') return `${q.a[0]} and ${q.a[1]}`
     if (q.type === 'order') return q.a.split('').join(', ')
     if (q.type === 'check') return q.a === 'Correct' ? 'Correct' : `Incorrect, should be ${q.fix}`
     if (q.type === 'frac') return fracTex(q.a)
@@ -149,14 +212,405 @@ function triangle(t) {
     )
 }
 
+/* ---------- coordinate grid (graph questions) ---------- */
+
+const GRID = { xmin: -6, xmax: 6, ymin: -6, ymax: 6, xstep: 1, ystep: 1 }
+
+function graphGeom(spec) {
+    const g = { ...GRID, ...(spec.grid || {}) }
+    const W = 380
+    const H = 368
+    const PL = 56
+    const PR = 16
+    const PT = 16
+    const PB = 44
+    const PW = W - PL - PR
+    const PH = H - PT - PB
+    const xc = Math.round((g.xmax - g.xmin) / g.xstep)
+    const yc = Math.round((g.ymax - g.ymin) / g.ystep)
+    const X = (v) => PL + ((v - g.xmin) / (g.xmax - g.xmin)) * PW
+    const Y = (v) => PT + PH - ((v - g.ymin) / (g.ymax - g.ymin)) * PH
+    const snap = (px, py) => {
+        if (px < PL - 12 || px > PL + PW + 12 || py < PT - 12 || py > PT + PH + 12) return null
+        const cx = Math.min(xc, Math.max(0, Math.round(((px - PL) / PW) * xc)))
+        const cy = Math.min(yc, Math.max(0, Math.round(((PT + PH - py) / PH) * yc)))
+        return [Number((g.xmin + cx * g.xstep).toFixed(6)), Number((g.ymin + cy * g.ystep).toFixed(6))]
+    }
+    return { g, W, H, PL, PT, PW, PH, xc, yc, X, Y, snap }
+}
+
+function clipLine(p, d, b) {
+    let t0 = -Infinity
+    let t1 = Infinity
+    const axis = (p0, dd, lo, hi) => {
+        if (dd === 0) return p0 >= lo && p0 <= hi
+        let a = (lo - p0) / dd
+        let c = (hi - p0) / dd
+        if (a > c) [a, c] = [c, a]
+        t0 = Math.max(t0, a)
+        t1 = Math.min(t1, c)
+        return t0 <= t1
+    }
+    if (!axis(p[0], d[0], b.xmin, b.xmax) || !axis(p[1], d[1], b.ymin, b.ymax)) return null
+    return [[p[0] + t0 * d[0], p[1] + t0 * d[1]], [p[0] + t1 * d[0], p[1] + t1 * d[1]]]
+}
+
+function graphSvg(spec, o = {}) {
+    const { g, W, H, PL, PT, PW, PH, xc, yc, X, Y } = graphGeom(spec)
+    const n = (v) => String(Number(v.toFixed(6)))
+    const sx = Math.ceil((xc + 1) / 13)
+    const sy = Math.ceil((yc + 1) / 13)
+    let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="display:block;width:100%;max-width:${W}px;height:auto" role="img" aria-label="Coordinate grid">`
+
+    for (let i = 0; i <= xc; i++) {
+        const v = g.xmin + i * g.xstep
+        const px = X(v).toFixed(1)
+        s += `<line x1="${px}" x2="${px}" y1="${PT}" y2="${PT + PH}" stroke="currentColor" stroke-opacity=".18"/>`
+        if (i % sx === 0) s += `<text x="${px}" y="${PT + PH + 16}" text-anchor="middle" font-size="12" fill="currentColor">${n(v)}</text>`
+    }
+    for (let i = 0; i <= yc; i++) {
+        const v = g.ymin + i * g.ystep
+        const py = Y(v).toFixed(1)
+        s += `<line x1="${PL}" x2="${PL + PW}" y1="${py}" y2="${py}" stroke="currentColor" stroke-opacity=".18"/>`
+        if (i % sy === 0) s += `<text x="${PL - 8}" y="${(Y(v) + 4).toFixed(1)}" text-anchor="end" font-size="12" fill="currentColor">${n(v)}</text>`
+    }
+    if (g.xmin <= 0 && g.xmax >= 0) s += `<line x1="${X(0).toFixed(1)}" x2="${X(0).toFixed(1)}" y1="${PT}" y2="${PT + PH}" stroke="currentColor" stroke-width="2"/>`
+    if (g.ymin <= 0 && g.ymax >= 0) s += `<line x1="${PL}" x2="${PL + PW}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}" stroke="currentColor" stroke-width="2"/>`
+    s += `<rect x="${PL}" y="${PT}" width="${PW}" height="${PH}" fill="none" stroke="currentColor" stroke-opacity=".5"/>`
+    if (g.xlabel) s += `<text x="${PL + PW / 2}" y="${H - 6}" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">${esc(g.xlabel)}</text>`
+    if (g.ylabel) s += `<text x="12" y="${PT + PH / 2}" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor" transform="rotate(-90 12 ${PT + PH / 2})">${esc(g.ylabel)}</text>`
+
+    const line = (pair, dashed) => {
+        if (!pair || pair.length < 2 || same(pair[0], pair[1])) return ''
+        const c = clipLine(pair[0], [pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]], g)
+        if (!c) return ''
+        return `<line x1="${X(c[0][0]).toFixed(1)}" y1="${Y(c[0][1]).toFixed(1)}" x2="${X(c[1][0]).toFixed(1)}" y2="${Y(c[1][1]).toFixed(1)}" stroke-linecap="round" ${dashed
+            ? 'stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"'
+            : 'stroke-width="3" style="stroke:var(--hgt-ac,#0b7a8c)"'}/>`
+    }
+    const curve = (c) => {
+        if (!c) return ''
+        let d = ''
+        let pen = false
+        for (let i = 0; i <= 160; i++) {
+            const x = g.xmin + ((g.xmax - g.xmin) * i) / 160
+            const y = c.a * (x - c.h) ** 2 + c.k
+            if (y < g.ymin || y > g.ymax) {
+                pen = false
+                continue
+            }
+            d += `${pen ? 'L' : 'M'}${X(x).toFixed(1)} ${Y(y).toFixed(1)}`
+            pen = true
+        }
+        return d ? `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"/>` : ''
+    }
+    const dot = (p, hollow) => {
+        const px = X(p[0])
+        const py = Y(p[1])
+        const right = px > W - 90
+        return (
+            `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${hollow ? 5 : 6}" ` +
+            (hollow ? 'fill="none" stroke-width="2.5" style="stroke:var(--hgt-ac,#0b7a8c)"' : 'style="fill:var(--hgt-ac,#0b7a8c)"') +
+            '/>' +
+            `<text x="${(right ? px - 9 : px + 9).toFixed(1)}" y="${Math.max(PT + 12, py - 9).toFixed(1)}" text-anchor="${right ? 'end' : 'start'}" font-size="12" font-weight="700" fill="currentColor">${ptText(p.map((v) => Number(v.toFixed(6))))}</text>`
+        )
+    }
+
+    s += curve(o.curveKey) + line(o.key, true) + line(o.line, false)
+        ; (o.given || []).forEach((p) => (s += dot(p, true)))
+        ; (o.pts || []).forEach((p) => (s += dot(p, false)))
+    return s + '</svg>'
+}
+
+const plotSvg = (q, v, reveal) => {
+    const given = q.given || []
+    const pts = Array.isArray(v) ? v : []
+    if (q.type === 'parabola')
+        return graphSvg(q, {
+            pts,
+            curveKey: reveal ? { h: q.vertex[0], k: q.vertex[1], a: q.coef } : null,
+        })
+    const both = [...given, ...pts]
+    return graphSvg(q, { given, pts, line: both.length === 2 ? both : null, key: reveal ? q.line : null })
+}
+
+const staticSvg = (q) => graphSvg(q.graph, { given: q.graph.pts, line: q.graph.line })
+
+/* ---------- geometry diagrams ---------- */
+
+const FIG_W = 300
+const FIG_H = 200
+
+const fx = (n) => Number(n).toFixed(1)
+const ftext = (t, x, y, anchor = 'middle') =>
+    t ? `<text x="${fx(x)}" y="${fx(y)}" text-anchor="${anchor}" font-size="14" fill="currentColor">${esc(t)}</text>` : ''
+const fseg = (a, b, dashed) =>
+    `<line x1="${fx(a[0])}" y1="${fx(a[1])}" x2="${fx(b[0])}" y2="${fx(b[1])}" stroke="currentColor" stroke-width="2"${dashed ? ' stroke-dasharray="5 4" stroke-opacity=".7"' : ''}/>`
+const fpoly = (pts, op) =>
+    `<polygon points="${pts.map((p) => fx(p[0]) + ',' + fx(p[1])).join(' ')}" fill-opacity="${op}" style="fill:var(--hgt-ac,#0b7a8c)" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>`
+const fsquare = (p, sx, sy) =>
+    `<path d="M${fx(p[0] + sx * 9)} ${fx(p[1])}L${fx(p[0] + sx * 9)} ${fx(p[1] + sy * 9)}L${fx(p[0])} ${fx(p[1] + sy * 9)}" fill="none" stroke="currentColor"/>`
+
+function rPrismFig(s) {
+    const L = s.labels || {}
+    const m = Math.max(s.l, s.w, s.h)
+    const fw = 50 + 100 * (s.l / m)
+    const fh = 30 + 70 * (s.h / m)
+    const dx = 18 + 30 * (s.w / m)
+    const dy = dx * 0.6
+    const x0 = 46
+    const y0 = FIG_H - 30
+    const A = [x0, y0]
+    const B = [x0 + fw, y0]
+    const C = [x0 + fw, y0 - fh]
+    const D = [x0, y0 - fh]
+    const o = (p) => [p[0] + dx, p[1] - dy]
+    const A2 = o(A)
+    const B2 = o(B)
+    const C2 = o(C)
+    const D2 = o(D)
+    return (
+        fpoly([D, C, C2, D2], 0.08) + fpoly([B, B2, C2, C], 0.22) + fpoly([A, B, C, D], 0.12) +
+        fseg(A, A2, true) + fseg(A2, B2, true) + fseg(A2, D2, true) +
+        ftext(L.l, x0 + fw / 2, y0 + 18) +
+        ftext(L.h, x0 - 8, y0 - fh / 2 + 5, 'end') +
+        ftext(L.w, B[0] + dx / 2 + 8, B[1] - dy / 2 + 16, 'start')
+    )
+}
+
+function tPrismFig(s) {
+    const L = s.labels || {}
+    const m = Math.max(s.b, s.h)
+    const bw = 70 + 70 * (s.b / m)
+    const th = 45 + 40 * (s.h / m)
+    const dx = 24 + 24 * (s.len / Math.max(s.len, s.b, s.h))
+    const dy = dx * 0.5
+    const x0 = 46
+    const y0 = FIG_H - 34
+    const P = [x0, y0]
+    const Q = [x0 + bw, y0]
+    const T = [x0 + (s.right ? 0 : bw / 2), y0 - th]
+    const o = (p) => [p[0] + dx, p[1] - dy]
+    const P2 = o(P)
+    const Q2 = o(Q)
+    const T2 = o(T)
+    const faceMid = [(T[0] + Q[0]) / 2 + dx / 2, (T[1] + Q[1]) / 2 - dy / 2]
+    let g =
+        fpoly([T, Q, Q2, T2], 0.22) + fpoly([P, Q, T], 0.12) +
+        fseg(P, P2, true) + fseg(P2, Q2, true) + fseg(P2, T2, true)
+    if (s.right) {
+        g += fsquare(P, 1, -1) + ftext(L.h, x0 - 8, y0 - th / 2 + 5, 'end')
+    } else {
+        g += fseg(T, [T[0], y0], true) + fsquare([T[0], y0], 1, -1) + ftext(L.h, T[0] + 6, y0 - th / 2 + 5, 'start')
+    }
+    return (
+        g +
+        ftext(L.b, x0 + bw / 2, y0 + 18) +
+        ftext(L.s, faceMid[0], faceMid[1] + 5) +
+        ftext(L.l, (Q[0] + Q2[0]) / 2 + 8, (Q[1] + Q2[1]) / 2 + 16, 'start')
+    )
+}
+
+function parallelogramFig(s) {
+    const L = s.labels || {}
+    const bw = 140
+    const ph = Math.max(55, Math.min(95, bw * (s.h / s.b)))
+    const skew = 40
+    const x0 = 40
+    const y0 = FIG_H - 40
+    const P1 = [x0, y0]
+    const P2 = [x0 + bw, y0]
+    const P3 = [x0 + bw + skew, y0 - ph]
+    const P4 = [x0 + skew, y0 - ph]
+    return (
+        fpoly([P1, P2, P3, P4], 0.15) +
+        fseg(P4, [P4[0], y0], true) + fsquare([P4[0], y0], 1, -1) +
+        ftext(L.b, x0 + bw / 2, y0 + 20) +
+        ftext(L.h, P4[0] + 6, y0 - ph / 2 + 5, 'start') +
+        ftext(L.s, (P2[0] + P3[0]) / 2 + 10, (P2[1] + P3[1]) / 2 + 5, 'start')
+    )
+}
+
+function areaTriangleFig(s) {
+    const L = s.labels || {}
+    const apex = s.apex === undefined ? 0.4 : s.apex
+    const bw = 150
+    const th = Math.max(60, Math.min(100, bw * (s.h / s.b)))
+    const x0 = 50
+    const y0 = FIG_H - 40
+    const P = [x0, y0]
+    const Q = [x0 + bw, y0]
+    const T = [x0 + bw * apex, y0 - th]
+    let g = fpoly([P, Q, T], 0.15)
+    if (apex > 0 && apex < 1) {
+        const left = apex > 0.5
+        g += fseg(T, [T[0], y0], true) + fsquare([T[0], y0], left ? -1 : 1, -1) +
+            ftext(L.h, T[0] + (left ? -6 : 6), y0 - th / 2 + 5, left ? 'end' : 'start')
+    } else {
+        const atLeft = apex === 0
+        g += fsquare(atLeft ? P : Q, atLeft ? 1 : -1, -1) +
+            ftext(L.h, atLeft ? x0 - 8 : x0 + bw + 8, y0 - th / 2 + 5, atLeft ? 'end' : 'start')
+    }
+    return g + ftext(L.b, x0 + bw / 2, y0 + 20)
+}
+
+function circleFig(s) {
+    const L = s.labels || {}
+    const cx = FIG_W / 2
+    const cy = FIG_H / 2
+    const r = 72
+    const showD = s.show === 'd'
+    const a = showD ? [cx - r, cy] : [cx, cy]
+    const b = [cx + r, cy]
+    return (
+        `<circle cx="${cx}" cy="${cy}" r="${r}" fill-opacity="0.15" style="fill:var(--hgt-ac,#0b7a8c)" stroke="currentColor" stroke-width="2"/>` +
+        fseg(a, b) +
+        `<circle cx="${cx}" cy="${cy}" r="3.5" fill="currentColor"/>` +
+        ftext(showD ? L.d : L.r, (a[0] + b[0]) / 2, cy - 8)
+    )
+}
+
+function cylinderFig(s) {
+    const L = s.labels || {}
+    const rx = 55
+    const ry = 16
+    const cx = 110
+    const bodyH = Math.max(55, Math.min(105, 2 * rx * (s.h / (2 * s.r))))
+    const topY = 52
+    const botY = topY + bodyH
+    const showD = s.show === 'd'
+    const a = showD ? [cx - rx, topY] : [cx, topY]
+    const b = [cx + rx, topY]
+    return (
+        `<path d="M${cx - rx} ${topY}V${botY}A${rx} ${ry} 0 0 0 ${cx + rx} ${botY}V${topY}" fill-opacity=".15" style="fill:var(--hgt-ac,#0b7a8c)" stroke="currentColor" stroke-width="2"/>` +
+        `<ellipse cx="${cx}" cy="${topY}" rx="${rx}" ry="${ry}" fill-opacity=".08" style="fill:var(--hgt-ac,#0b7a8c)" stroke="currentColor" stroke-width="2"/>` +
+        `<path d="M${cx - rx} ${botY}A${rx} ${ry} 0 0 1 ${cx + rx} ${botY}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="5 4" stroke-opacity=".7"/>` +
+        fseg(a, b) +
+        `<circle cx="${cx}" cy="${topY}" r="3" fill="currentColor"/>` +
+        ftext(showD ? L.d : L.r, (a[0] + b[0]) / 2, topY - ry - 6) +
+        ftext(L.h, cx + rx + 10, topY + bodyH / 2 + 5, 'start')
+    )
+}
+
+function angleArc(A, B, C, label, r = 22) {
+    if (!label) return ''
+    const a1 = Math.atan2(A[1] - B[1], A[0] - B[0])
+    const a2 = Math.atan2(C[1] - B[1], C[0] - B[0])
+    let diff = a2 - a1
+    while (diff <= -Math.PI) diff += 2 * Math.PI
+    while (diff > Math.PI) diff -= 2 * Math.PI
+    const p1 = [B[0] + r * Math.cos(a1), B[1] + r * Math.sin(a1)]
+    const p2 = [B[0] + r * Math.cos(a2), B[1] + r * Math.sin(a2)]
+    const sweep = diff > 0 ? 1 : 0
+    const mid = a1 + diff / 2
+    const lr = r + 14
+    const lx = B[0] + lr * Math.cos(mid)
+    const ly = B[1] + lr * Math.sin(mid) + 4
+    return (
+        `<path d="M${fx(p1[0])} ${fx(p1[1])} A${r} ${r} 0 0 ${sweep} ${fx(p2[0])} ${fx(p2[1])}" fill="none" stroke="currentColor" stroke-width="1.5"/>` +
+        `<text x="${fx(lx)}" y="${fx(ly)}" text-anchor="middle" font-size="12" fill="currentColor">${esc(label)}</text>`
+    )
+}
+
+function sideLabel(P1, P2, P3, text, dist = 14) {
+    if (!text) return ''
+    const mx = (P1[0] + P2[0]) / 2
+    const my = (P1[1] + P2[1]) / 2
+    const dx = P2[0] - P1[0]
+    const dy = P2[1] - P1[1]
+    const len = Math.hypot(dx, dy) || 1
+    let nx = -dy / len
+    let ny = dx / len
+    if (nx * (P3[0] - mx) + ny * (P3[1] - my) > 0) {
+        nx = -nx
+        ny = -ny
+    }
+    return `<text x="${fx(mx + nx * dist)}" y="${fx(my + ny * dist + 4)}" text-anchor="middle" font-size="13" fill="currentColor">${esc(text)}</text>`
+}
+
+function vertexLabel(V, opp1, opp2, text, dist = 15) {
+    if (!text) return ''
+    const cx = (opp1[0] + opp2[0]) / 2
+    const cy = (opp1[1] + opp2[1]) / 2
+    const dx = V[0] - cx
+    const dy = V[1] - cy
+    const len = Math.hypot(dx, dy) || 1
+    return `<text x="${fx(V[0] + (dx / len) * dist)}" y="${fx(V[1] + (dy / len) * dist + 4)}" text-anchor="middle" font-size="14" font-weight="700" fill="currentColor">${esc(text)}</text>`
+}
+
+function obliqueFig(s) {
+    const [A, B, C] = s.pts
+    const v = s.v || []
+    const sd = s.sides || []
+    const ang = s.angles || []
+    let g = fpoly([A, B, C], 0.14)
+    if (s.alt) {
+        g += fseg(C, s.alt, true)
+    }
+    g +=
+        angleArc(B, A, C, ang[0]) +
+        angleArc(C, B, A, ang[1]) +
+        angleArc(A, C, B, ang[2]) +
+        sideLabel(A, B, C, sd[0]) +
+        sideLabel(B, C, A, sd[1]) +
+        sideLabel(C, A, B, sd[2]) +
+        vertexLabel(A, B, C, v[0]) +
+        vertexLabel(B, A, C, v[1]) +
+        vertexLabel(C, A, B, v[2])
+    return g
+}
+
+function twotriFig(s) {
+    const [A, B, C, D] = s.pts
+    const v = s.v || []
+    const sd = s.sides || {}
+    const ang = s.angles || {}
+    let g = fpoly([A, B, C], 0.14) + fpoly([B, D, C], 0.08)
+    g +=
+        angleArc(B, A, C, ang.bac) +
+        angleArc(C, B, A, ang.abc) +
+        angleArc(A, C, B, ang.acb) +
+        angleArc(D, B, C, ang.dbc) +
+        angleArc(B, C, D, ang.dcb) +
+        angleArc(B, D, C, ang.bdc) +
+        sideLabel(A, B, C, sd.ab) +
+        sideLabel(C, A, B, sd.ca) +
+        sideLabel(B, D, C, sd.bd) +
+        sideLabel(D, C, B, sd.cd) +
+        (sd.bc ? `<text x="${fx((B[0] + C[0]) / 2 + 8)}" y="${fx((B[1] + C[1]) / 2)}" font-size="12" fill="currentColor">${esc(sd.bc)}</text>` : '') +
+        vertexLabel(A, B, C, v[0]) +
+        vertexLabel(B, A, D, v[1]) +
+        vertexLabel(C, A, D, v[2]) +
+        vertexLabel(D, B, C, v[3])
+    return g
+}
+
+const FIGS = {
+    rprism: rPrismFig,
+    tprism: tPrismFig,
+    parallelogram: parallelogramFig,
+    triangle: areaTriangleFig,
+    circle: circleFig,
+    cylinder: cylinderFig,
+    oblique: obliqueFig,
+    twotri: twotriFig,
+}
+
+const shapeSvg = (s) =>
+    FIGS[s.kind]
+        ? `<svg viewBox="0 0 ${FIG_W} ${FIG_H}" width="${FIG_W}" height="${FIG_H}" style="display:block;width:100%;max-width:${FIG_W}px;height:auto" role="img" aria-label="${esc(s.kind)} diagram">${FIGS[s.kind](s)}</svg>`
+        : ''
+
 /* ---------- downloads ---------- */
 
 function buildDownload(Q, hw, res) {
     const rows = Q.map((q, i) => {
         const r = res && res[i]
         const blank = {
-            num: '______', frac: '______', est: '______', between: '____ and ____', cmp: '____',
+            num: '______', frac: '______', est: '______', between: '____ and ____', two: '____ and ____', cmp: '____',
             pick: '____', order: '__________', tf: 'Yes / No', check: 'Correct / Incorrect: ______',
+            plot: 'Plot on the grid below',
+            parabola: 'Plot the vertex and two other points on the grid below',
         }[q.type]
         const answerLine = r
             ? `Your answer: ${esc(filled(q, r.v) ? plain(showAnswer(q, r.v)) : '(blank)')} &nbsp; <b>${r.ok ? '✓ Correct' : '✗ Correct answer: ' + esc(plain(showCorrect(q)))
@@ -169,7 +623,11 @@ function buildDownload(Q, hw, res) {
         const why = r && q.why ? `<p><i>${esc(plain(q.why))}</i></p>` : ''
         const fig = q.tri ? `<div class="fig">${triangle(q.tri)}</div>` : ''
         const nl = q.nl && (q.type === 'pick' || res) ? `<div class="fig">${numberLine(q.nl.min, q.nl.max, q.nl.pts)}</div>` : ''
-        return `<div class="q"><b>${i + 1}.</b> ${esc(plain(q.q))}${items}${fig}${nl}<p>${answerLine}</p>${note}${why}</div>`
+        const graph = isGraph(q)
+            ? `<div class="fig">${plotSvg(q, r ? r.v : null, !!r)}</div>`
+            : q.graph ? `<div class="fig">${staticSvg(q)}</div>` : ''
+        const shape = q.shape ? `<div class="fig">${shapeSvg(q.shape)}</div>` : ''
+        return `<div class="q"><b>${i + 1}.</b> ${esc(plain(q.q))}${items}${fig}${nl}${graph}${shape}<p>${answerLine}</p>${note}${why}</div>`
     }).join('')
     const top = res
         ? `<p><b>Score: ${res.filter((r) => r.ok).length} / ${Q.length}</b></p>`
@@ -211,8 +669,53 @@ const OPTIONS = {
     check: ['Correct', 'Incorrect'],
 }
 
+function GraphField({ q, value, onChange }) {
+    const need = plotNeed(q)
+    const pts = Array.isArray(value) ? value : []
+    const geom = graphGeom(q)
+
+    const place = (e) => {
+        const box = e.currentTarget.querySelector('svg').getBoundingClientRect()
+        const p = geom.snap(
+            ((e.clientX - box.left) / box.width) * geom.W,
+            ((e.clientY - box.top) / box.height) * geom.H
+        )
+        if (!p || (q.given || []).some((g) => same(g, p))) return
+        const hit = pts.findIndex((x) => same(x, p))
+        onChange(hit >= 0 ? pts.filter((_, j) => j !== hit) : [...pts, p].slice(-need))
+    }
+
+    const left = need - pts.length
+    return (
+        <div>
+            <div
+                className="hgt-graph hgt-click"
+                role="group"
+                aria-label="Coordinate grid. Click to place points."
+                onClick={place}
+                dangerouslySetInnerHTML={{ __html: plotSvg(q, pts, false) }}
+            />
+            <p className="hgt-sub">
+                {left > 0
+                    ? `Click the grid to place ${left} more point${left > 1 ? 's' : ''}.`
+                    : `${q.type === 'parabola' ? 'All points placed.' : 'Line drawn.'} Click a point to remove it, or click another spot to replace the oldest point.`}
+                {pts.length > 0 && <> Your points: {pts.map(ptText).join(', ')}</>}
+            </p>
+            {pts.length > 0 && (
+                <button type="button" className="hgt-alt" onClick={() => onChange([])}>
+                    Clear points
+                </button>
+            )}
+        </div>
+    )
+}
+
 function Field({ q, value, onChange }) {
     const { type } = q
+    const singleLetter = type === 'order' && String(q.a).length === 1
+
+    if (isGraph(q)) return <GraphField q={q} value={value} onChange={onChange} />
+
     if (type === 'between') {
         const v = value || ['', '']
         return (
@@ -220,6 +723,16 @@ function Field({ q, value, onChange }) {
                 <input value={v[0]} inputMode="numeric" aria-label="Lower whole number" onChange={(e) => onChange([e.target.value, v[1]])} />{' '}
                 and{' '}
                 <input value={v[1]} inputMode="numeric" aria-label="Upper whole number" onChange={(e) => onChange([v[0], e.target.value])} />
+            </span>
+        )
+    }
+    if (type === 'two') {
+        const v = value || ['', '']
+        return (
+            <span>
+                <input value={v[0]} inputMode="decimal" placeholder="1st value" aria-label="First value" onChange={(e) => onChange([e.target.value, v[1]])} />{' '}
+                and{' '}
+                <input value={v[1]} inputMode="decimal" placeholder="2nd value" aria-label="Second value" onChange={(e) => onChange([v[0], e.target.value])} />
             </span>
         )
     }
@@ -245,7 +758,7 @@ function Field({ q, value, onChange }) {
                             value={v[1]}
                             className="hgt-wide"
                             placeholder="correct value"
-                            inputMode="decimal"
+                            inputMode={q.neg ? 'text' : 'decimal'}
                             aria-label="Corrected value"
                             onChange={(e) => onChange([v[0], e.target.value])}
                         />
@@ -257,10 +770,14 @@ function Field({ q, value, onChange }) {
     return (
         <input
             value={value || ''}
-            className={type === 'order' || type === 'est' ? 'hgt-wide' : ''}
-            inputMode={type === 'order' ? 'text' : 'decimal'}
-            placeholder={type === 'order' ? 'e.g. BCDA' : type === 'frac' ? 'e.g. 3/4' : ''}
-            maxLength={type === 'order' ? 12 : undefined}
+            className={(type === 'order' && !singleLetter) || type === 'est' ? 'hgt-wide' : ''}
+            inputMode={type === 'order' || q.neg ? 'text' : 'decimal'}
+            placeholder={
+                type === 'order'
+                    ? singleLetter ? 'Type a letter' : 'e.g. BCDA'
+                    : type === 'frac' ? 'e.g. 3/4' : ''
+            }
+            maxLength={type === 'order' ? (singleLetter ? 1 : 12) : undefined}
             autoComplete="off"
             aria-label="Your answer"
             onChange={(e) => onChange(e.target.value)}
@@ -323,6 +840,9 @@ const Worksheet = ({ homework }) => {
                             {q.why && <p className="hgt-res hgt-mut"><Tex text={q.why} /></p>}
                             {q.tri && <Figure className="hgt-fig" svg={triangle(q.tri)} />}
                             {q.nl && (q.rev || q.type === 'pick') && <Figure className="hgt-nl" svg={numberLine(q.nl.min, q.nl.max, q.nl.pts)} />}
+                            {q.graph && <Figure className="hgt-graph" svg={staticSvg(q)} />}
+                            {q.shape && <Figure className="hgt-fig" svg={shapeSvg(q.shape)} />}
+                            {isGraph(q) && <Figure className="hgt-graph" svg={plotSvg(q, v, true)} />}
                         </div>
                     ))}
                 </div>
@@ -344,6 +864,8 @@ const Worksheet = ({ homework }) => {
                     <div key={i} className={`hgt-q${q.full ? ' hgt-full' : ''}`}>
                         <p className="hgt-text"><span className="hgt-n">{i + 1}.</span><Tex text={q.q} /></p>
                         <Items q={q} />
+                        {q.graph && <Figure className="hgt-graph" svg={staticSvg(q)} />}
+                        {q.shape && <Figure className="hgt-fig" svg={shapeSvg(q.shape)} />}
                         <Field q={q} value={answers[i]} onChange={(v) => setAnswer(i, v)} />
                         {q.note && (
                             <input
@@ -355,7 +877,7 @@ const Worksheet = ({ homework }) => {
                             />
                         )}
                         {q.tri && <Figure className="hgt-fig" svg={triangle(q.tri)} />}
-                        {q.type === 'pick' && <Figure className="hgt-nl" svg={numberLine(q.nl.min, q.nl.max, q.nl.pts)} />}
+                        {q.type === 'pick' && q.nl && <Figure className="hgt-nl" svg={numberLine(q.nl.min, q.nl.max, q.nl.pts)} />}
                     </div>
                 ))}
             </div>
