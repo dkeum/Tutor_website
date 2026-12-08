@@ -85,10 +85,38 @@ const letters = (v) => String(v || '').toUpperCase().replace(/[^A-D]/g, '')
 const same = (a, b) => a[0] === b[0] && a[1] === b[1]
 const ptText = (p) => `(${p[0]}, ${p[1]})`
 
+// trig spec: { fn: 'sin' | 'cos' | 'tan', a, k, h, c, unit: 'deg' | 'rad' }
+// default unit is 'deg' unless unit === 'rad'
+function trigAngle(spec, x) {
+    const k = spec.k ?? 1
+    const h = spec.h ?? 0
+    const arg = k * (x - h)
+    return spec.unit === 'rad' ? arg : (arg * Math.PI) / 180
+}
+
+function trigEval(spec, x) {
+    const a = spec.a ?? 1
+    const c = spec.c ?? 0
+    const rad = trigAngle(spec, x)
+    const fn = spec.fn || 'sin'
+    if (fn === 'cos') return a * Math.cos(rad) + c
+    if (fn === 'tan') {
+        const cosVal = Math.cos(rad)
+        if (Math.abs(cosVal) < 1e-6) return NaN
+        return a * Math.tan(rad) + c
+    }
+    return a * Math.sin(rad) + c
+}
+
 // 'plot'     = line question: place 2 points (minus any given), any two points on the line are accepted
 // 'parabola' = place the vertex plus two other points on y = coef(x - h)^2 + k
-const isGraph = (q) => q.type === 'plot' || q.type === 'parabola'
-const plotNeed = (q) => (q.type === 'parabola' ? 3 : 2 - (q.given || []).length)
+// 'trig'     = place points on y = a * fn(k(x - h)) + c where fn is 'sin', 'cos', or 'tan'
+const isGraph = (q) => q.type === 'plot' || q.type === 'parabola' || q.type === 'trig'
+const plotNeed = (q) => {
+    if (q.type === 'parabola') return 3
+    if (q.type === 'trig') return (q.need || 3) - (q.given || []).length
+    return 2 - (q.given || []).length
+}
 
 const filled = (q, v) => {
     if (!v) return false
@@ -145,13 +173,24 @@ function grade(q, v) {
             const distinct = v.every((p, i) => v.findIndex((r) => same(r, p)) === i)
             return distinct && v.some((p) => same(p, q.vertex)) && v.every(onCurve)
         }
+        case 'trig': {
+            // q.trig = { fn: 'sin'|'cos'|'tan', a, k, h, c, unit?: 'deg'|'rad' }
+            if (!filled(q, v)) return false
+            const tol = q.tol ?? 0.05
+            const distinct = v.every((p, i) => v.findIndex((r) => same(r, p)) === i)
+            const onTrig = (p) => {
+                const yTarget = trigEval(q.trig, p[0])
+                return Number.isFinite(yTarget) && Math.abs(p[1] - yTarget) <= tol
+            }
+            return distinct && v.every(onTrig)
+        }
         default: // tf, cmp, pick
             return v === q.a
     }
 }
 
 const showAnswer = (q, v) => {
-    if (q.type === 'parabola') return v.map(ptText).join(', ')
+    if (q.type === 'parabola' || q.type === 'trig') return v.map(ptText).join(', ')
     if (q.type === 'plot') return [...(q.given || []), ...v].map(ptText).join(' and ')
     if (q.type === 'between') return v.join(' and ')
     if (q.type === 'two') return `${v[0]} and ${v[1]}`
@@ -162,6 +201,7 @@ const showAnswer = (q, v) => {
 
 const showCorrect = (q) => {
     if (q.type === 'parabola') return `Vertex ${ptText(q.vertex)} and two other points on the parabola`
+    if (q.type === 'trig') return q.disp || `Points on the ${q.trig?.fn || 'trig'} graph`
     if (q.type === 'plot')
         return q.exact
             ? q.line.map(ptText).join(' and ')
@@ -310,6 +350,30 @@ function graphSvg(spec, o = {}) {
         }
         return d ? `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"/>` : ''
     }
+    const trigCurve = (t) => {
+        if (!t) return ''
+        let d = ''
+        let pen = false
+        let prevY = null
+        const ySpan = g.ymax - g.ymin
+        const steps = 320
+        for (let i = 0; i <= steps; i++) {
+            const x = g.xmin + ((g.xmax - g.xmin) * i) / steps
+            const y = trigEval(t, x)
+            if (!Number.isFinite(y) || y < g.ymin || y > g.ymax) {
+                pen = false
+                prevY = null
+                continue
+            }
+            if (prevY !== null && Math.abs(y - prevY) > ySpan * 0.45) {
+                pen = false
+            }
+            d += `${pen ? 'L' : 'M'}${X(x).toFixed(1)} ${Y(y).toFixed(1)}`
+            pen = true
+            prevY = y
+        }
+        return d ? `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"/>` : ''
+    }
     const dot = (p, hollow) => {
         const px = X(p[0])
         const py = Y(p[1])
@@ -322,7 +386,7 @@ function graphSvg(spec, o = {}) {
         )
     }
 
-    s += curve(o.curveKey) + line(o.key, true) + line(o.line, false)
+    s += trigCurve(o.trigKey) + curve(o.curveKey) + line(o.key, true) + line(o.line, false)
         ; (o.given || []).forEach((p) => (s += dot(p, true)))
         ; (o.pts || []).forEach((p) => (s += dot(p, false)))
     return s + '</svg>'
@@ -335,6 +399,12 @@ const plotSvg = (q, v, reveal) => {
         return graphSvg(q, {
             pts,
             curveKey: reveal ? { h: q.vertex[0], k: q.vertex[1], a: q.coef } : null,
+        })
+    if (q.type === 'trig')
+        return graphSvg(q, {
+            given,
+            pts,
+            trigKey: reveal ? q.trig : null,
         })
     const both = [...given, ...pts]
     return graphSvg(q, { given, pts, line: both.length === 2 ? both : null, key: reveal ? q.line : null })
@@ -617,6 +687,7 @@ function buildDownload(Q, hw, res) {
             pick: '____', order: '__________', tf: 'Yes / No', check: 'Correct / Incorrect: ______',
             plot: 'Plot on the grid below',
             parabola: 'Plot the vertex and two other points on the grid below',
+            trig: 'Plot points on the trig graph below',
         }[q.type]
         const answerLine = r
             ? `Your answer: ${esc(filled(q, r.v) ? plain(showAnswer(q, r.v)) : '(blank)')} &nbsp; <b>${r.ok ? '✓ Correct' : '✗ Correct answer: ' + esc(plain(showCorrect(q)))
@@ -632,7 +703,7 @@ function buildDownload(Q, hw, res) {
         const graph = isGraph(q)
             ? `<div class="fig">${plotSvg(q, r ? r.v : null, !!r)}</div>`
             : q.graph ? `<div class="fig">${staticSvg(q)}</div>` : ''
-        const shape = q.shape ? `<div class="fig">${shapeSvg(q.shape)}</div>` : ''
+        const shape = q.shape ? `<div className="fig">${shapeSvg(q.shape)}</div>` : ''
         return `<div class="q"><b>${i + 1}.</b> ${esc(plain(q.q))}${items}${fig}${nl}${graph}${shape}<p>${answerLine}</p>${note}${why}</div>`
     }).join('')
     const top = res
@@ -692,6 +763,9 @@ function GraphField({ q, value, onChange }) {
     }
 
     const left = need - pts.length
+    const doneLabel =
+        q.type === 'parabola' || q.type === 'trig' ? 'Points placed.' : 'Line drawn.'
+
     return (
         <div>
             <div
@@ -704,7 +778,7 @@ function GraphField({ q, value, onChange }) {
             <p className="hgt-sub">
                 {left > 0
                     ? `Click the grid to place ${left} more point${left > 1 ? 's' : ''}.`
-                    : `${q.type === 'parabola' ? 'All points placed.' : 'Line drawn.'} Click a point to remove it, or click another spot to replace the oldest point.`}
+                    : `${doneLabel} Click a point to remove it, or click another spot to replace the oldest point.`}
                 {pts.length > 0 && <> Your points: {pts.map(ptText).join(', ')}</>}
             </p>
             {pts.length > 0 && (
