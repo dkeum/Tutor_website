@@ -5,6 +5,13 @@ import axios from "axios";
 import * as d3 from "d3";
 import LoggedInLayout from "../components/LoggedInLayout"; // adjust path
 
+import {
+    Accordion,
+    AccordionContent,
+    AccordionItem,
+    AccordionTrigger,
+} from "@/components/ui/accordion"; // adjust path
+
 const API_BASE =
     import.meta.env.VITE_ENVIRONMENT === "DEVELOPMENT"
         ? "http://localhost:3000"
@@ -291,6 +298,19 @@ const HomeWorkGroupLoggedInPerformance = () => {
         [homework, gradeFilter]
     );
 
+    // Homework grouped by grade, for the accordion
+    const homeworkByGrade = useMemo(() => {
+        const map = new Map();
+        filteredHomework.forEach((h) => {
+            const key = h.grade ?? "other";
+            if (!map.has(key)) map.set(key, []);
+            map.get(key).push(h);
+        });
+        return [...map.entries()]
+            .sort(([a], [b]) => (a === "other" ? 1 : b === "other" ? -1 : a - b))
+            .map(([grade, items]) => ({ grade, items }));
+    }, [filteredHomework]);
+
     const graphData = useMemo(
         () =>
             [...filteredMarks].reverse().map((m) => ({
@@ -488,44 +508,72 @@ const HomeWorkGroupLoggedInPerformance = () => {
                                             </h3>
                                             <span className="text-xs text-gray-400 font-medium">Select a topic to see its attempts</span>
                                         </div>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                                            {filteredHomework.map((h) => {
-                                                const best = bestByCode.get(h.access_code);
-                                                const attempted = best !== undefined;
-                                                const active = codeFilter === h.access_code;
+
+                                        <Accordion
+                                            key={gradeFilter} // reset open state when the grade filter changes
+                                            type="multiple"
+                                            defaultValue={homeworkByGrade.length ? [`grade-${homeworkByGrade[0].grade}`] : []}
+                                            className="flex flex-col gap-3"
+                                        >
+                                            {homeworkByGrade.map(({ grade, items }) => {
+                                                const attemptedCount = items.filter((h) => bestByCode.has(h.access_code)).length;
                                                 return (
-                                                    <button
-                                                        key={h.access_code}
-                                                        onClick={() => setCodeFilter(active ? null : h.access_code)}
-                                                        className={`text-left p-4 rounded-2xl border transition-all cursor-pointer ${active
-                                                            ? "border-purple-300 ring-2 ring-purple-100"
-                                                            : "border-gray-100 hover:border-purple-200"
-                                                            }`}
+                                                    <AccordionItem
+                                                        key={grade}
+                                                        value={`grade-${grade}`}
+                                                        className="border border-gray-100 rounded-2xl px-4 data-[state=open]:border-purple-200"
                                                     >
-                                                        <div className="flex items-center justify-between gap-2 mb-1">
-                                                            <span className="text-xs font-black tracking-widest text-purple-600">
-                                                                {h.access_code}
-                                                            </span>
-                                                            <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">
-                                                                Grade {h.grade}
-                                                            </span>
-                                                        </div>
-                                                        <p className="text-sm font-bold text-gray-800 truncate">{h.topic_name}</p>
-                                                        <div className="mt-3">
-                                                            <div className="h-2 rounded-full bg-gray-100 overflow-hidden">
-                                                                <div
-                                                                    className="h-full rounded-full"
-                                                                    style={{ width: `${attempted ? best : 0}%`, background: "#5d3fd3" }}
-                                                                />
+                                                        <AccordionTrigger className="hover:no-underline cursor-pointer">
+                                                            <div className="flex items-center justify-between w-full pr-3">
+                                                                <span className="text-lg font-bold text-gray-900" style={HEADING_FONT}>
+                                                                    {grade === "other" ? "Other" : `Grade ${grade}`}
+                                                                </span>
+                                                                <span className="text-xs font-black text-gray-400 uppercase tracking-widest">
+                                                                    {attemptedCount} / {items.length} attempted
+                                                                </span>
                                                             </div>
-                                                            <p className="text-xs text-gray-400 mt-1">
-                                                                {attempted ? `Best: ${best}%` : "Not attempted"}
-                                                            </p>
-                                                        </div>
-                                                    </button>
+                                                        </AccordionTrigger>
+                                                        <AccordionContent>
+                                                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+                                                                {items.map((h) => {
+                                                                    const best = bestByCode.get(h.access_code);
+                                                                    const attempted = best !== undefined;
+                                                                    const active = codeFilter === h.access_code;
+                                                                    return (
+                                                                        <button
+                                                                            key={h.access_code}
+                                                                            onClick={() => setCodeFilter(active ? null : h.access_code)}
+                                                                            className={`text-left p-4 rounded-2xl border transition-all cursor-pointer ${active
+                                                                                ? "border-purple-300 ring-2 ring-purple-100"
+                                                                                : "border-gray-100 hover:border-purple-200"
+                                                                                }`}
+                                                                        >
+                                                                            <div className="flex items-center justify-between gap-2 mb-1">
+                                                                                <span className="text-xs font-black tracking-widest text-purple-600">
+                                                                                    {h.access_code}
+                                                                                </span>
+                                                                            </div>
+                                                                            <p className="text-sm font-bold text-gray-800 truncate">{h.topic_name}</p>
+                                                                            <div className="mt-3">
+                                                                                <div className="h-2 rounded-full bg-gray-100 overflow-hidden">
+                                                                                    <div
+                                                                                        className="h-full rounded-full"
+                                                                                        style={{ width: `${attempted ? best : 0}%`, background: "#5d3fd3" }}
+                                                                                    />
+                                                                                </div>
+                                                                                <p className="text-xs text-gray-400 mt-1">
+                                                                                    {attempted ? `Best: ${best}%` : "Not attempted"}
+                                                                                </p>
+                                                                            </div>
+                                                                        </button>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        </AccordionContent>
+                                                    </AccordionItem>
                                                 );
                                             })}
-                                        </div>
+                                        </Accordion>
                                     </div>
                                 )}
 
