@@ -4,6 +4,12 @@ import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import './HomeworkGroupTutoring.css'
 import { supabase } from '../db/supabaseclient' // <- adjust to wherever your browser Supabase client lives
+import axios from 'axios'
+
+const API_BASE =
+    import.meta.env.VITE_ENVIRONMENT === 'DEVELOPMENT'
+        ? 'http://localhost:3000'
+        : 'https://mathamagic-backend.vercel.app'
 
 // GRADE 8:
 // CODES: FRAC8, FDP8, DECOPS8, GEOM8, GEOM8B
@@ -13,6 +19,18 @@ import { supabase } from '../db/supabaseclient' // <- adjust to wherever your br
 
 // GRADE 10
 // CODES: SLOPE10 (4.1), ROC10 (4.2), LINFN10 (4.3)
+
+// GRADE 11
+// CODES: SEQ11, FUNC11
+
+// QUESTION TYPES ADDED FOR FUNC11
+//  choice : dropdown built from q.opts, graded by exact match with q.a
+//  seg    : student clicks the endpoints of a segment. Click a spot = closed dot, click the dot again = open dot,
+//           click once more = remove. q.ends = [{ p: [x, y], open: true|false }, ...]
+//  multi  : a field may be a dropdown, { opts: ['<', '≤'], a: '≤' }. Use q.sep (e.g. ' ') to control how the student's answer is shown
+//  static graphs (q.graph) also accept
+//           paths: [{ pts: [[x, y], ...], a: 'open'|'closed', b: 'open'|'closed', labels: false, dashed: true }]
+//           dots:  [{ p: [x, y], open: true|false, label: false }]
 
 /* ---------- helpers ---------- */
 
@@ -47,11 +65,17 @@ const fracTex = (s) => {
 const plain = (t) =>
     String(t)
         .replace(/\\dfrac\{([^}]*)\}\{([^}]*)\}/g, '($1/$2)')
+        .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, '($1/$2)')
         .replace(/\\sqrt\{([^}]*)\}/g, '√($1)')
         .replace(/\\approx/g, '≈')
         .replace(/\\text\{([^}]*)\}/g, '$1')
         .replace(/\\pi/g, 'π')
         .replace(/\\times/g, '×')
+        .replace(/\\cdot/g, '·')
+        .replace(/\\dots/g, '…')
+        .replace(/\\le(?:q)?(?![a-zA-Z])/g, '≤')
+        .replace(/\\ge(?:q)?(?![a-zA-Z])/g, '≥')
+        .replace(/\\,/g, ' ')
         .replace(/\^2/g, '²')
         .replace(/\$/g, '')
 
@@ -75,17 +99,78 @@ const toNumber = (s) => {
 
 const letters = (v) => String(v || '').toUpperCase().replace(/[^A-D]/g, '')
 
+const isWideQuestion = (q) =>
+    Boolean(q.full || q.span === 2 || q.colSpan === 2 || q.simtri || q.shape?.kind === 'simtri')
+const questionCardClass = (q, extra = '') =>
+    `hgt-q${extra ? ` ${extra}` : ''}${isWideQuestion(q) ? ' hgt-full hgt-col-2' : ''}`
+
 // graph questions: how many points the student still has to place (a question may give one point for free)
 const same = (a, b) => a[0] === b[0] && a[1] === b[1]
 const ptText = (p) => `(${p[0]}, ${p[1]})`
 
+// trig spec: { fn: 'sin' | 'cos' | 'tan', a, k, h, c, unit: 'deg' | 'rad' }
+// default unit is 'deg' unless unit === 'rad'
+function trigAngle(spec, x) {
+    const k = spec.k ?? 1
+    const h = spec.h ?? 0
+    const arg = k * (x - h)
+    return spec.unit === 'rad' ? arg : (arg * Math.PI) / 180
+}
+
+function trigEval(spec, x) {
+    const a = spec.a ?? 1
+    const c = spec.c ?? 0
+    const rad = trigAngle(spec, x)
+    const fn = spec.fn || 'sin'
+    if (fn === 'cos') return a * Math.cos(rad) + c
+    if (fn === 'tan') {
+        const cosVal = Math.cos(rad)
+        if (Math.abs(cosVal) < 1e-6) return NaN
+        return a * Math.tan(rad) + c
+    }
+    return a * Math.sin(rad) + c
+}
+
 // 'plot'     = line question: place 2 points (minus any given), any two points on the line are accepted
 // 'parabola' = place the vertex plus two other points on y = coef(x - h)^2 + k
-const isGraph = (q) => q.type === 'plot' || q.type === 'parabola'
-const plotNeed = (q) => (q.type === 'parabola' ? 3 : 2 - (q.given || []).length)
+// 'trig'     = place points on y = a * fn(k(x - h)) + c where fn is 'sin', 'cos', or 'tan'
+// 'seg'      = place the endpoints of a segment, each as an open or closed dot (see q.ends)
+const isGraph = (q) => q.type === 'plot' || q.type === 'parabola' || q.type === 'trig' || q.type === 'seg'
+const plotNeed = (q) => {
+    if (q.type === 'parabola') return 3
+    if (q.type === 'seg') return (q.ends || []).length
+    if (q.type === 'trig') return (q.need || 3) - (q.given || []).length
+    return 2 - (q.given || []).length
+}
+
+const isMulti = (q) => q.type === 'multi' || Array.isArray(q.fields)
+const getMultiFields = (q) => (Array.isArray(q.fields) ? q.fields : [])
+
+const gradeSingleField = (field, rawVal) => {
+    const valStr = String(rawVal ?? '').trim()
+    if (!valStr) return false
+    if (field.opts) return valStr === String(field.a ?? '').trim()
+    if (field.match === 'text') {
+        return valStr.toLowerCase() === String(field.a ?? '').trim().toLowerCase()
+    }
+    const tol = field.tol ?? 0.05
+    return Math.abs(toNumber(valStr) - toNumber(field.a)) <= tol
+}
 
 const filled = (q, v) => {
     if (!v) return false
+    if (isMulti(q)) {
+        const fields = getMultiFields(q)
+        if (fields.length === 0) return false
+        if (q.requireAll === false) {
+            return fields.some(
+                (_, idx) => String((Array.isArray(v) ? v[idx] : v?.[fields[idx].key ?? idx]) ?? '').trim() !== ''
+            )
+        }
+        return fields.every(
+            (_, idx) => String((Array.isArray(v) ? v[idx] : v?.[fields[idx].key ?? idx]) ?? '').trim() !== ''
+        )
+    }
     if (isGraph(q)) return Array.isArray(v) && v.length === plotNeed(q)
     if (q.type === 'between') return !!(v[0] && v[1])
     if (q.type === 'two') return Array.isArray(v) && String(v[0] || '').trim() !== '' && String(v[1] || '').trim() !== ''
@@ -95,6 +180,15 @@ const filled = (q, v) => {
 }
 
 function grade(q, v) {
+    if (isMulti(q)) {
+        const fields = getMultiFields(q)
+        if (fields.length === 0) return false
+        const results = fields.map((f, idx) => {
+            const raw = Array.isArray(v) ? v[idx] : v?.[f.key ?? idx]
+            return gradeSingleField(f, raw)
+        })
+        return q.requireAll === false ? results.some(Boolean) : results.every(Boolean)
+    }
     switch (q.type) {
         case 'num':
         case 'frac':
@@ -118,9 +212,6 @@ function grade(q, v) {
         case 'check':
             return !!v && v[0] === q.a && (q.a === 'Correct' || Math.abs(toNumber(v[1]) - q.fix) <= 0.001)
         case 'plot': {
-            // q.line = two points on the target line.
-            // Default: ANY two different points on that line are accepted.
-            // q.exact = true: the student must plot exactly the two points in q.line.
             if (!filled(q, v)) return false
             const pts = [...(q.given || []), ...v]
             if (same(pts[0], pts[1])) return false
@@ -130,22 +221,53 @@ function grade(q, v) {
                 (p) => Math.abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) < 1e-6
             )
         }
+        case 'seg': {
+            // every required endpoint must be matched by a different placed point with the same open/closed state
+            if (!filled(q, v)) return false
+            const used = new Set()
+            return q.ends.every((e) => {
+                const j = v.findIndex((p, idx) => !used.has(idx) && same(p, e.p) && Boolean(p[2]) === Boolean(e.open))
+                if (j < 0) return false
+                used.add(j)
+                return true
+            })
+        }
         case 'parabola': {
-            // q.vertex = [h, k], q.coef = a in y = a(x - h)^2 + k
-            // The student must place the vertex plus two other DIFFERENT points, all on the parabola.
             if (!filled(q, v)) return false
             const [h, k] = q.vertex
             const onCurve = (p) => Math.abs(p[1] - (q.coef * (p[0] - h) ** 2 + k)) < 1e-6
             const distinct = v.every((p, i) => v.findIndex((r) => same(r, p)) === i)
             return distinct && v.some((p) => same(p, q.vertex)) && v.every(onCurve)
         }
-        default: // tf, cmp, pick
+        case 'trig': {
+            if (!filled(q, v)) return false
+            const tol = q.tol ?? 0.05
+            const distinct = v.every((p, i) => v.findIndex((r) => same(r, p)) === i)
+            const onTrig = (p) => {
+                const yTarget = trigEval(q.trig, p[0])
+                return Number.isFinite(yTarget) && Math.abs(p[1] - yTarget) <= tol
+            }
+            return distinct && v.every(onTrig)
+        }
+        default: // tf, cmp, pick, choice
             return v === q.a
     }
 }
 
 const showAnswer = (q, v) => {
-    if (q.type === 'parabola') return v.map(ptText).join(', ')
+    if (isMulti(q)) {
+        const fields = getMultiFields(q)
+        return fields
+            .map((f, idx) => {
+                const label = f.label ? `${f.label}: ` : ''
+                const raw = Array.isArray(v) ? v[idx] : v?.[f.key ?? idx]
+                const text = String(raw ?? '').trim() || '(blank)'
+                return `${label}${fracTex(text)}${f.suffix ? ` ${f.suffix}` : ''}`
+            })
+            .join(q.sep ?? ' ; ')
+    }
+    if (q.type === 'seg') return v.map((p) => `${p[2] ? 'open' : 'closed'} dot at ${ptText(p)}`).join(', ')
+    if (q.type === 'parabola' || q.type === 'trig') return v.map(ptText).join(', ')
     if (q.type === 'plot') return [...(q.given || []), ...v].map(ptText).join(' and ')
     if (q.type === 'between') return v.join(' and ')
     if (q.type === 'two') return `${v[0]} and ${v[1]}`
@@ -155,7 +277,21 @@ const showAnswer = (q, v) => {
 }
 
 const showCorrect = (q) => {
+    if (q.disp) return q.disp
+    if (isMulti(q)) {
+        const fields = getMultiFields(q)
+        return fields
+            .map((f) => {
+                const label = f.label ? `${f.label}: ` : ''
+                const ans = f.disp ?? fracTex(String(f.a ?? ''))
+                return `${label}${ans}${f.suffix ? ` ${f.suffix}` : ''}`
+            })
+            .join(' ; ')
+    }
+    if (q.type === 'seg')
+        return (q.ends || []).map((e) => `${e.open ? 'open' : 'closed'} dot at ${ptText(e.p)}`).join(' and ')
     if (q.type === 'parabola') return `Vertex ${ptText(q.vertex)} and two other points on the parabola`
+    if (q.type === 'trig') return `Points on the ${q.trig?.fn || 'trig'} graph`
     if (q.type === 'plot')
         return q.exact
             ? q.line.map(ptText).join(' and ')
@@ -165,7 +301,7 @@ const showCorrect = (q) => {
     if (q.type === 'order') return q.a.split('').join(', ')
     if (q.type === 'check') return q.a === 'Correct' ? 'Correct' : `Incorrect, should be ${q.fix}`
     if (q.type === 'frac') return fracTex(q.a)
-    return q.disp || String(q.a)
+    return String(q.a)
 }
 
 /* ---------- figures (SVG strings, also reused in downloads) ---------- */
@@ -190,7 +326,7 @@ function numberLine(min, max, pts) {
 function triangle(t) {
     const W = 280
     const H = 170
-    const PL = 64 // room for the vertical leg label
+    const PL = 64
     const PR = 20
     const PT = 24
     const PB = 36
@@ -255,6 +391,7 @@ function clipLine(p, d, b) {
     return [[p[0] + t0 * d[0], p[1] + t0 * d[1]], [p[0] + t1 * d[0], p[1] + t1 * d[1]]]
 }
 
+// o = { given, pts, line, key, curveKey, trigKey, paths, dots }
 function graphSvg(spec, o = {}) {
     const { g, W, H, PL, PT, PW, PH, xc, yc, X, Y } = graphGeom(spec)
     const n = (v) => String(Number(v.toFixed(6)))
@@ -304,52 +441,181 @@ function graphSvg(spec, o = {}) {
         }
         return d ? `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"/>` : ''
     }
-    const dot = (p, hollow) => {
+    const trigCurve = (t) => {
+        if (!t) return ''
+        let d = ''
+        let pen = false
+        let prevY = null
+        const ySpan = g.ymax - g.ymin
+        const steps = 320
+        for (let i = 0; i <= steps; i++) {
+            const x = g.xmin + ((g.xmax - g.xmin) * i) / steps
+            const y = trigEval(t, x)
+            if (!Number.isFinite(y) || y < g.ymin || y > g.ymax) {
+                pen = false
+                prevY = null
+                continue
+            }
+            if (prevY !== null && Math.abs(y - prevY) > ySpan * 0.45) {
+                pen = false
+            }
+            d += `${pen ? 'L' : 'M'}${X(x).toFixed(1)} ${Y(y).toFixed(1)}`
+            pen = true
+            prevY = y
+        }
+        return d ? `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"/>` : ''
+    }
+    const dot = (p, hollow, open = false, label = true) => {
         const px = X(p[0])
         const py = Y(p[1])
         const right = px > W - 90
+        const look = open
+            ? 'fill="#ffffff" stroke-width="2.5" style="stroke:var(--hgt-ac,#0b7a8c)"'
+            : hollow
+                ? 'fill="none" stroke-width="2.5" style="stroke:var(--hgt-ac,#0b7a8c)"'
+                : 'style="fill:var(--hgt-ac,#0b7a8c)"'
         return (
-            `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${hollow ? 5 : 6}" ` +
-            (hollow ? 'fill="none" stroke-width="2.5" style="stroke:var(--hgt-ac,#0b7a8c)"' : 'style="fill:var(--hgt-ac,#0b7a8c)"') +
-            '/>' +
-            `<text x="${(right ? px - 9 : px + 9).toFixed(1)}" y="${Math.max(PT + 12, py - 9).toFixed(1)}" text-anchor="${right ? 'end' : 'start'}" font-size="12" font-weight="700" fill="currentColor">${ptText(p.map((v) => Number(v.toFixed(6))))}</text>`
+            `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${hollow || open ? 5 : 6}" ${look}/>` +
+            (label
+                ? `<text x="${(right ? px - 9 : px + 9).toFixed(1)}" y="${Math.max(PT + 12, py - 9).toFixed(1)}" text-anchor="${right ? 'end' : 'start'}" font-size="12" font-weight="700" fill="currentColor">${ptText(p.slice(0, 2).map((v) => Number(v.toFixed(6))))}</text>`
+                : '')
+        )
+    }
+    const path = (pt) => {
+        const P = pt.pts || []
+        if (P.length < 2) return ''
+        const d = P.map((p, i) => `${i ? 'L' : 'M'}${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join('')
+        return `<path d="${d}" fill="none" stroke-linecap="round" stroke-linejoin="round" ${pt.dashed
+            ? 'stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"'
+            : 'stroke-width="3" style="stroke:var(--hgt-ac,#0b7a8c)"'}/>`
+    }
+    const pathEnds = (pt) => {
+        const P = pt.pts || []
+        if (P.length < 2) return ''
+        const lab = pt.labels !== false
+        return (
+            (pt.a ? dot(P[0], false, pt.a === 'open', lab) : '') +
+            (pt.b ? dot(P[P.length - 1], false, pt.b === 'open', lab) : '')
         )
     }
 
-    s += curve(o.curveKey) + line(o.key, true) + line(o.line, false)
+    s += trigCurve(o.trigKey) + curve(o.curveKey) + line(o.key, true) + line(o.line, false)
+        ; (o.paths || []).forEach((pt) => (s += path(pt)))
         ; (o.given || []).forEach((p) => (s += dot(p, true)))
-        ; (o.pts || []).forEach((p) => (s += dot(p, false)))
+        ; (o.paths || []).forEach((pt) => (s += pathEnds(pt)))
+        ; (o.dots || []).forEach((d) => (s += dot(d.p, false, !!d.open, d.label !== false)))
+        ; (o.pts || []).forEach((p) => (s += dot(p, false, p[2] === true)))
     return s + '</svg>'
 }
 
 const plotSvg = (q, v, reveal) => {
     const given = q.given || []
     const pts = Array.isArray(v) ? v : []
+    if (q.type === 'seg') {
+        const paths = []
+        if (reveal) paths.push({ pts: (q.ends || []).map((e) => e.p), dashed: true })
+        if (pts.length === 2) paths.push({ pts: pts.map((p) => [p[0], p[1]]) })
+        return graphSvg(q, { pts, paths })
+    }
     if (q.type === 'parabola')
         return graphSvg(q, {
             pts,
             curveKey: reveal ? { h: q.vertex[0], k: q.vertex[1], a: q.coef } : null,
         })
+    if (q.type === 'trig')
+        return graphSvg(q, {
+            given,
+            pts,
+            trigKey: reveal ? q.trig : null,
+        })
     const both = [...given, ...pts]
     return graphSvg(q, { given, pts, line: both.length === 2 ? both : null, key: reveal ? q.line : null })
 }
 
-const staticSvg = (q) => graphSvg(q.graph, { given: q.graph.pts, line: q.graph.line })
+const staticSvg = (q) =>
+    graphSvg(q.graph, {
+        given: q.graph.pts,
+        line: q.graph.line,
+        paths: q.graph.paths,
+        dots: q.graph.dots,
+    })
 
-/* ---------- geometry diagrams ---------- */
+/* ---------- geometry & similar triangles diagrams ---------- */
 
 const FIG_W = 300
 const FIG_H = 200
+const SIM_W = 560
+const SIM_H = 230
 
 const fx = (n) => Number(n).toFixed(1)
-const ftext = (t, x, y, anchor = 'middle') =>
-    t ? `<text x="${fx(x)}" y="${fx(y)}" text-anchor="${anchor}" font-size="14" fill="currentColor">${esc(t)}</text>` : ''
+const ftext = (t, x, y, anchor = 'middle', bold = false) =>
+    t !== undefined && t !== null && String(t) !== ''
+        ? `<text x="${fx(x)}" y="${fx(y)}" text-anchor="${anchor}" font-size="14" ${bold ? 'font-weight="700"' : ''} fill="currentColor">${esc(String(t))}</text>`
+        : ''
 const fseg = (a, b, dashed) =>
     `<line x1="${fx(a[0])}" y1="${fx(a[1])}" x2="${fx(b[0])}" y2="${fx(b[1])}" stroke="currentColor" stroke-width="2"${dashed ? ' stroke-dasharray="5 4" stroke-opacity=".7"' : ''}/>`
 const fpoly = (pts, op) =>
     `<polygon points="${pts.map((p) => fx(p[0]) + ',' + fx(p[1])).join(' ')}" fill-opacity="${op}" style="fill:var(--hgt-ac,#0b7a8c)" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>`
 const fsquare = (p, sx, sy) =>
-    `<path d="M${fx(p[0] + sx * 9)} ${fx(p[1])}L${fx(p[0] + sx * 9)} ${fx(p[1] + sy * 9)}L${fx(p[0])} ${fx(p[1] + sy * 9)}" fill="none" stroke="currentColor"/>`
+    `<path d="M${fx(p[0] + sx * 9)} ${fx(p[1])}L${fx(p[0] + sx * 9)} ${fx(p[1] + sy * 9)}L${fx(p[0])} ${fx(p[1] + sy * 9)}" fill="none" stroke="currentColor" stroke-width="1.5"/>`
+
+function polygeomFig(s) {
+    if (s.mode === 'lshape') {
+        const x0 = 55
+        const y0 = 175
+        const leftW = 105
+        const rightW = 75
+        const botH = 55
+        const topH = 65
+        const topY = y0 - botH - topH
+        const midY = y0 - botH
+        const pts = [
+            [x0, midY],
+            [x0 + leftW, midY],
+            [x0 + leftW, topY],
+            [x0 + leftW + rightW, topY],
+            [x0 + leftW + rightW, y0],
+            [x0, y0],
+        ]
+        return (
+            fpoly(pts, 0.14) +
+            fseg([x0 + leftW, midY], [x0 + leftW, y0], true) +
+            ftext(s.leftH || '', x0 - 10, (midY + y0) / 2 + 4, 'end') +
+            ftext(s.topLeftW || '', x0 + leftW / 2, midY - 8, 'middle') +
+            ftext(s.topRightW || '', x0 + leftW + rightW / 2, topY - 8, 'middle') +
+            ftext(s.rightH || '', x0 + leftW + rightW + 10, (topY + y0) / 2 + 4, 'start')
+        )
+    }
+
+    if (s.mode === 'shaded') {
+        const ox = 65
+        const oy = 42
+        const ow = 175
+        const oh = 118
+        const iw = 88
+        const ih = 52
+        const ix = ox + (ow - iw) / 2
+        const iy = oy + (oh - ih) / 2
+        return (
+            `<rect x="${fx(ox)}" y="${fx(oy)}" width="${fx(ow)}" height="${fx(oh)}" fill-opacity="0.22" style="fill:var(--hgt-ac,#0b7a8c)" stroke="currentColor" stroke-width="2"/>` +
+            `<rect x="${fx(ix)}" y="${fx(iy)}" width="${fx(iw)}" height="${fx(ih)}" fill="#ffffff" stroke="currentColor" stroke-width="1.8"/>` +
+            ftext(s.outerW || '', ox + ow / 2, oy - 10, 'middle') +
+            ftext(s.outerH || '', ox - 10, oy + oh / 2 + 4, 'end') +
+            ftext(s.innerW || '', ix + iw / 2, iy - 7, 'middle') +
+            ftext(s.innerH || '', ix - 8, iy + ih / 2 + 4, 'end')
+        )
+    }
+
+    const rx = 70
+    const ry = 55
+    const rw = 160
+    const rh = 85
+    return (
+        `<rect x="${fx(rx)}" y="${fx(ry)}" width="${fx(rw)}" height="${fx(rh)}" fill-opacity="0.14" style="fill:var(--hgt-ac,#0b7a8c)" stroke="currentColor" stroke-width="2"/>` +
+        ftext(s.top || '', rx + rw / 2, ry - 10, 'middle') +
+        ftext(s.left || '', rx - 10, ry + rh / 2 + 4, 'end')
+    )
+}
 
 function rPrismFig(s) {
     const L = s.labels || {}
@@ -492,10 +758,26 @@ function cylinderFig(s) {
     )
 }
 
-function angleArc(A, B, C, label, r = 22) {
-    if (!label) return ''
-    const a1 = Math.atan2(A[1] - B[1], A[0] - B[0])
-    const a2 = Math.atan2(C[1] - B[1], C[0] - B[0])
+// Angle mark at vertex B with rays B->A and B->C
+function angleArc(A, B, C, mark, r = 20) {
+    if (!mark) return ''
+    const len1 = Math.hypot(A[0] - B[0], A[1] - B[1]) || 1
+    const len2 = Math.hypot(C[0] - B[0], C[1] - B[1]) || 1
+    const ux1 = (A[0] - B[0]) / len1
+    const uy1 = (A[1] - B[1]) / len1
+    const ux2 = (C[0] - B[0]) / len2
+    const uy2 = (C[1] - B[1]) / len2
+
+    if (mark === 'right' || mark === '90') {
+        const sz = 11
+        const p1 = [B[0] + ux1 * sz, B[1] + uy1 * sz]
+        const pc = [B[0] + ux1 * sz + ux2 * sz, B[1] + uy1 * sz + uy2 * sz]
+        const p2 = [B[0] + ux2 * sz, B[1] + uy2 * sz]
+        return `<path d="M${fx(p1[0])} ${fx(p1[1])} L${fx(pc[0])} ${fx(pc[1])} L${fx(p2[0])} ${fx(p2[1])}" fill="none" stroke="currentColor" stroke-width="1.5"/>`
+    }
+
+    const a1 = Math.atan2(uy1, ux1)
+    const a2 = Math.atan2(uy2, ux2)
     let diff = a2 - a1
     while (diff <= -Math.PI) diff += 2 * Math.PI
     while (diff > Math.PI) diff -= 2 * Math.PI
@@ -503,16 +785,35 @@ function angleArc(A, B, C, label, r = 22) {
     const p2 = [B[0] + r * Math.cos(a2), B[1] + r * Math.sin(a2)]
     const sweep = diff > 0 ? 1 : 0
     const mid = a1 + diff / 2
-    const lr = r + 14
+    const lr = r + 15
     const lx = B[0] + lr * Math.cos(mid)
     const ly = B[1] + lr * Math.sin(mid) + 4
+
+    let extra = ''
+    if (mark === 'dot') {
+        const dr = r * 0.58
+        extra = `<circle cx="${fx(B[0] + dr * Math.cos(mid))}" cy="${fx(B[1] + dr * Math.sin(mid))}" r="2.8" fill="currentColor"/>`
+    } else if (mark === 'tick' || mark === 'arc') {
+        const tx = B[0] + r * Math.cos(mid)
+        const ty = B[1] + r * Math.sin(mid)
+        extra = `<line x1="${fx(tx - 3)}" y1="${fx(ty - 3)}" x2="${fx(tx + 3)}" y2="${fx(ty + 3)}" stroke="currentColor" stroke-width="1.6"/>`
+    } else if (mark === 'double' || mark === 'tick2') {
+        const d1 = a1 + diff * 0.35
+        const d2 = a1 + diff * 0.65
+        extra =
+            `<circle cx="${fx(B[0] + r * 0.6 * Math.cos(d1))}" cy="${fx(B[1] + r * 0.6 * Math.sin(d1))}" r="2" fill="currentColor"/>` +
+            `<circle cx="${fx(B[0] + r * 0.6 * Math.cos(d2))}" cy="${fx(B[1] + r * 0.6 * Math.sin(d2))}" r="2" fill="currentColor"/>`
+    }
+
+    const labelText = ['dot', 'tick', 'arc', 'double', 'tick2'].includes(mark) ? '' : mark
     return (
         `<path d="M${fx(p1[0])} ${fx(p1[1])} A${r} ${r} 0 0 ${sweep} ${fx(p2[0])} ${fx(p2[1])}" fill="none" stroke="currentColor" stroke-width="1.5"/>` +
-        `<text x="${fx(lx)}" y="${fx(ly)}" text-anchor="middle" font-size="12" fill="currentColor">${esc(label)}</text>`
+        extra +
+        (labelText ? `<text x="${fx(lx)}" y="${fx(ly)}" text-anchor="middle" font-size="12" fill="currentColor">${esc(labelText)}</text>` : '')
     )
 }
 
-function sideLabel(P1, P2, P3, text, dist = 14) {
+function sideLabel(P1, P2, P3, text, dist = 18) {
     if (!text) return ''
     const mx = (P1[0] + P2[0]) / 2
     const my = (P1[1] + P2[1]) / 2
@@ -525,23 +826,101 @@ function sideLabel(P1, P2, P3, text, dist = 14) {
         nx = -nx
         ny = -ny
     }
-    return `<text x="${fx(mx + nx * dist)}" y="${fx(my + ny * dist + 4)}" text-anchor="middle" font-size="13" fill="currentColor">${esc(text)}</text>`
+    const isUnknown = String(text).trim().toLowerCase() === 'x' || /^[a-z]$/.test(String(text).trim())
+    return `<text x="${fx(mx + nx * dist)}" y="${fx(my + ny * dist + 4)}" text-anchor="middle" font-size="13" ${isUnknown ? 'font-style="italic" font-weight="700"' : ''} fill="currentColor">${esc(String(text))}</text>`
 }
 
-function vertexLabel(V, opp1, opp2, text, dist = 15) {
+function vertexLabel(V, opp1, opp2, text, dist = 16, fixedOffset = null) {
     if (!text) return ''
+    if (Array.isArray(fixedOffset) && fixedOffset.length === 2) {
+        return `<text x="${fx(V[0] + fixedOffset[0])}" y="${fx(V[1] + fixedOffset[1])}" text-anchor="middle" font-size="14" font-weight="700" fill="currentColor">${esc(String(text))}</text>`
+    }
     const cx = (opp1[0] + opp2[0]) / 2
     const cy = (opp1[1] + opp2[1]) / 2
     const dx = V[0] - cx
     const dy = V[1] - cy
     const len = Math.hypot(dx, dy) || 1
-    return `<text x="${fx(V[0] + (dx / len) * dist)}" y="${fx(V[1] + (dy / len) * dist + 4)}" text-anchor="middle" font-size="14" font-weight="700" fill="currentColor">${esc(text)}</text>`
+    return `<text x="${fx(V[0] + (dx / len) * dist)}" y="${fx(V[1] + (dy / len) * dist + 4)}" text-anchor="middle" font-size="14" font-weight="700" fill="currentColor">${esc(String(text))}</text>`
+}
+
+function resolveTriangleSides(verts, sides) {
+    const v0 = verts[0] || ''
+    const v1 = verts[1] || ''
+    const v2 = verts[2] || ''
+    const oppLower = (V) => (V && /^[A-Z]$/.test(V) ? V.toLowerCase() : '')
+
+    if (Array.isArray(sides)) {
+        return [sides[0] ?? '', sides[1] ?? '', sides[2] ?? '']
+    }
+    const map = sides || {}
+    return [
+        map.s01 ?? map[v2.toLowerCase()] ?? (map.autoOpposite ? oppLower(v2) : ''),
+        map.s12 ?? map[v0.toLowerCase()] ?? (map.autoOpposite ? oppLower(v0) : ''),
+        map.s20 ?? map[v1.toLowerCase()] ?? (map.autoOpposite ? oppLower(v1) : ''),
+    ]
+}
+
+// Similar triangles diagram: side-by-side ('side') or crossing ('bowtie')
+function simTriFig(s) {
+    if (s.mode === 'bowtie' || s.bowtie) {
+        const b = s.bowtie || s
+        const [T, R, P, Q, S] = b.pts
+        const v = b.v || ['T', 'R', 'P', 'Q', 'S']
+        const sd = b.sides || {}
+        const ang = b.angles || {}
+        const rOff = b.rOffset || [0, -16]
+        let g = fpoly([T, R, S], 0.14) + fpoly([Q, R, P], 0.08)
+        g +=
+            angleArc(R, T, S, ang.t) +
+            angleArc(T, R, S, ang.trs, 16) +
+            angleArc(T, S, R, ang.s) +
+            angleArc(R, Q, P, ang.q) +
+            angleArc(Q, R, P, ang.qrp, 16) +
+            angleArc(Q, P, R, ang.p) +
+            sideLabel(T, R, S, sd.tr) +
+            sideLabel(R, P, Q, sd.rp) +
+            sideLabel(Q, R, P, sd.qr) +
+            sideLabel(R, S, T, sd.rs) +
+            sideLabel(S, T, R, sd.st) +
+            sideLabel(P, Q, R, sd.pq) +
+            vertexLabel(T, R, S, v[0]) +
+            vertexLabel(R, T, S, v[1], 16, rOff) +
+            vertexLabel(P, Q, R, v[2]) +
+            vertexLabel(Q, R, P, v[3]) +
+            vertexLabel(S, T, R, v[4])
+        return g
+    }
+
+    const t1 = s.t1 || {}
+    const t2 = s.t2 || {}
+    const pts1 = t1.pts || [[45, 185], [225, 185], [105, 50]]
+    const pts2 = t2.pts || [[325, 185], [495, 185], [385, 70]]
+    const v1 = t1.v || ['A', 'B', 'C']
+    const v2 = t2.v || ['D', 'E', 'F']
+    const sd1 = resolveTriangleSides(v1, t1.sides)
+    const sd2 = resolveTriangleSides(v2, t2.sides)
+    const ang1 = t1.angles || []
+    const ang2 = t2.angles || []
+
+    const drawOne = (pts, v, sd, ang, op) =>
+        fpoly(pts, op) +
+        angleArc(pts[2], pts[0], pts[1], ang[0]) +
+        angleArc(pts[0], pts[1], pts[2], ang[1]) +
+        angleArc(pts[1], pts[2], pts[0], ang[2]) +
+        sideLabel(pts[0], pts[1], pts[2], sd[0]) +
+        sideLabel(pts[1], pts[2], pts[0], sd[1]) +
+        sideLabel(pts[2], pts[0], pts[1], sd[2]) +
+        vertexLabel(pts[0], pts[1], pts[2], v[0]) +
+        vertexLabel(pts[1], pts[0], pts[2], v[1]) +
+        vertexLabel(pts[2], pts[0], pts[1], v[2])
+
+    return drawOne(pts1, v1, sd1, ang1, 0.14) + drawOne(pts2, v2, sd2, ang2, 0.09)
 }
 
 function obliqueFig(s) {
     const [A, B, C] = s.pts
     const v = s.v || []
-    const sd = s.sides || []
+    const sd = resolveTriangleSides(v, s.sides)
     const ang = s.angles || []
     let g = fpoly([A, B, C], 0.14)
     if (s.alt) {
@@ -594,24 +973,41 @@ const FIGS = {
     cylinder: cylinderFig,
     oblique: obliqueFig,
     twotri: twotriFig,
+    simtri: simTriFig,
+    polygeom: polygeomFig,
 }
 
-const shapeSvg = (s) =>
-    FIGS[s.kind]
-        ? `<svg viewBox="0 0 ${FIG_W} ${FIG_H}" width="${FIG_W}" height="${FIG_H}" style="display:block;width:100%;max-width:${FIG_W}px;height:auto" role="img" aria-label="${esc(s.kind)} diagram">${FIGS[s.kind](s)}</svg>`
-        : ''
+const shapeSvg = (s) => {
+    if (!s || !FIGS[s.kind]) return ''
+    const isWide = s.kind === 'simtri'
+    const w = isWide ? SIM_W : FIG_W
+    const h = isWide ? SIM_H : FIG_H
+    const maxW = isWide ? '100%' : `${FIG_W}px`
+    return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="display:block;width:100%;max-width:${maxW};height:auto" role="img" aria-label="${esc(s.kind)} diagram">${FIGS[s.kind](s)}</svg>`
+}
+
+const simTriSvg = (q) => {
+    const spec = q.simtri || (q.shape?.kind === 'simtri' ? q.shape : null)
+    return spec ? shapeSvg({ ...spec, kind: 'simtri' }) : ''
+}
 
 /* ---------- downloads ---------- */
 
 function buildDownload(Q, hw, res) {
     const rows = Q.map((q, i) => {
         const r = res && res[i]
-        const blank = {
-            num: '______', frac: '______', est: '______', between: '____ and ____', two: '____ and ____', cmp: '____',
-            pick: '____', order: '__________', tf: 'Yes / No', check: 'Correct / Incorrect: ______',
-            plot: 'Plot on the grid below',
-            parabola: 'Plot the vertex and two other points on the grid below',
-        }[q.type]
+        const fields = getMultiFields(q)
+        const blank = isMulti(q)
+            ? fields.map((f) => `${f.label ? `${f.label}: ` : ''}______${f.suffix ? ` ${plain(f.suffix)}` : ''}`).join(' , ')
+            : {
+                num: '______', frac: '______', est: '______', between: '____ and ____', two: '____ and ____', cmp: '____',
+                pick: '____', order: '__________', tf: 'Yes / No', check: 'Correct / Incorrect: ______',
+                choice: (q.opts || []).join(' / '),
+                plot: 'Plot on the grid below',
+                seg: 'Plot the endpoints on the grid below, using open or closed dots',
+                parabola: 'Plot the vertex and two other points on the grid below',
+                trig: 'Plot points on the trig graph below',
+            }[q.type] || '______'
         const answerLine = r
             ? `Your answer: ${esc(filled(q, r.v) ? plain(showAnswer(q, r.v)) : '(blank)')} &nbsp; <b>${r.ok ? '✓ Correct' : '✗ Correct answer: ' + esc(plain(showCorrect(q)))
             }</b>`
@@ -622,18 +1018,19 @@ function buildDownload(Q, hw, res) {
         const note = q.note ? `<p>${esc(q.note)}: ${r ? esc(r.note || '(blank)') : '______________________'}</p>` : ''
         const why = r && q.why ? `<p><i>${esc(plain(q.why))}</i></p>` : ''
         const fig = q.tri ? `<div class="fig">${triangle(q.tri)}</div>` : ''
+        const sim = q.simtri ? `<div class="fig fig-wide">${simTriSvg(q)}</div>` : ''
         const nl = q.nl && (q.type === 'pick' || res) ? `<div class="fig">${numberLine(q.nl.min, q.nl.max, q.nl.pts)}</div>` : ''
         const graph = isGraph(q)
             ? `<div class="fig">${plotSvg(q, r ? r.v : null, !!r)}</div>`
             : q.graph ? `<div class="fig">${staticSvg(q)}</div>` : ''
-        const shape = q.shape ? `<div class="fig">${shapeSvg(q.shape)}</div>` : ''
-        return `<div class="q"><b>${i + 1}.</b> ${esc(plain(q.q))}${items}${fig}${nl}${graph}${shape}<p>${answerLine}</p>${note}${why}</div>`
+        const shape = q.shape ? `<div class="fig${q.shape.kind === 'simtri' ? ' fig-wide' : ''}">${shapeSvg(q.shape)}</div>` : ''
+        return `<div class="q"><b>${i + 1}.</b> ${esc(plain(q.q))}${items}${fig}${sim}${nl}${graph}${shape}<p>${answerLine}</p>${note}${why}</div>`
     }).join('')
     const top = res
         ? `<p><b>Score: ${res.filter((r) => r.ok).length} / ${Q.length}</b></p>`
         : '<p>Name: ______________________ &nbsp; Date: ____________</p>'
     const title = `${hw.topic_name} ${res ? 'results' : 'worksheet'}`
-    return `<!doctype html><meta charset="utf-8"><title>${esc(title)}</title><style>body{font:15px/1.5 system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#111}.q{border:1px solid #bbb;border-radius:6px;padding:8px 12px;margin:8px 0;break-inside:avoid}.q p{margin:4px 0}.fig{max-width:420px;color:#111}.fig svg{width:100%;height:auto}</style><h1>Grade ${hw.grade}: ${esc(title)}</h1>${top}${rows}`
+    return `<!doctype html><meta charset="utf-8"><title>${esc(title)}</title><style>body{font:15px/1.5 system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#111}.q{border:1px solid #bbb;border-radius:6px;padding:8px 12px;margin:8px 0;break-inside:avoid}.q p{margin:4px 0}.fig{max-width:420px;color:#111}.fig-wide{max-width:680px}.fig svg{width:100%;height:auto}</style><h1>Grade ${hw.grade}: ${esc(title)}</h1>${top}${rows}`
 }
 
 function downloadFile(filename, html) {
@@ -673,6 +1070,7 @@ function GraphField({ q, value, onChange }) {
     const need = plotNeed(q)
     const pts = Array.isArray(value) ? value : []
     const geom = graphGeom(q)
+    const isSegQ = q.type === 'seg'
 
     const place = (e) => {
         const box = e.currentTarget.querySelector('svg').getBoundingClientRect()
@@ -682,10 +1080,20 @@ function GraphField({ q, value, onChange }) {
         )
         if (!p || (q.given || []).some((g) => same(g, p))) return
         const hit = pts.findIndex((x) => same(x, p))
+
+        if (isSegQ) {
+            if (hit < 0) return onChange([...pts, [p[0], p[1], false]].slice(-need))
+            if (!pts[hit][2]) return onChange(pts.map((x, j) => (j === hit ? [x[0], x[1], true] : x)))
+            return onChange(pts.filter((_, j) => j !== hit))
+        }
+
         onChange(hit >= 0 ? pts.filter((_, j) => j !== hit) : [...pts, p].slice(-need))
     }
 
     const left = need - pts.length
+    const doneLabel =
+        q.type === 'parabola' || q.type === 'trig' ? 'Points placed.' : 'Line drawn.'
+
     return (
         <div>
             <div
@@ -696,10 +1104,14 @@ function GraphField({ q, value, onChange }) {
                 dangerouslySetInnerHTML={{ __html: plotSvg(q, pts, false) }}
             />
             <p className="hgt-sub">
-                {left > 0
-                    ? `Click the grid to place ${left} more point${left > 1 ? 's' : ''}.`
-                    : `${q.type === 'parabola' ? 'All points placed.' : 'Line drawn.'} Click a point to remove it, or click another spot to replace the oldest point.`}
-                {pts.length > 0 && <> Your points: {pts.map(ptText).join(', ')}</>}
+                {isSegQ
+                    ? `${left > 0 ? `Place ${left} more endpoint${left > 1 ? 's' : ''}. ` : ''}Click the grid to place a closed dot. Click a dot again to make it open, and once more to remove it.`
+                    : left > 0
+                        ? `Click the grid to place ${left} more point${left > 1 ? 's' : ''}.`
+                        : `${doneLabel} Click a point to remove it, or click another spot to replace the oldest point.`}
+                {pts.length > 0 && (
+                    <> Your points: {pts.map((p) => (isSegQ ? `${ptText(p)} ${p[2] ? 'open' : 'closed'}` : ptText(p))).join(', ')}</>
+                )}
             </p>
             {pts.length > 0 && (
                 <button type="button" className="hgt-alt" onClick={() => onChange([])}>
@@ -710,10 +1122,70 @@ function GraphField({ q, value, onChange }) {
     )
 }
 
+function MultiField({ q, value, onChange }) {
+    const fields = getMultiFields(q)
+    const current = Array.isArray(value) ? value : {}
+
+    const updateField = (idx, key, nextVal) => {
+        if (Array.isArray(value)) {
+            const copy = [...value]
+            copy[idx] = nextVal
+            onChange(copy)
+        } else {
+            onChange({ ...current, [key]: nextVal })
+        }
+    }
+
+    return (
+        <div className={`hgt-multi${q.inline ? ' hgt-multi-inline' : ''}`} style={{ display: 'flex', flexWrap: 'wrap', gap: '10px 18px', alignItems: 'center', marginTop: '8px' }}>
+            {fields.map((f, idx) => {
+                const key = f.key ?? idx
+                const val = Array.isArray(value) ? (value[idx] ?? '') : (current[key] ?? '')
+                return (
+                    <label key={key} className="hgt-multi-row" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        {f.label && (
+                            <span className="hgt-multi-label">
+                                <Tex text={f.label} />
+                            </span>
+                        )}
+                        {f.opts ? (
+                            <select
+                                value={val}
+                                aria-label={f.label ? plain(f.label) : `Answer ${idx + 1}`}
+                                onChange={(e) => updateField(idx, key, e.target.value)}
+                            >
+                                <option value="">Choose</option>
+                                {f.opts.map((o) => (
+                                    <option key={o} value={o}>{o}</option>
+                                ))}
+                            </select>
+                        ) : (
+                            <input
+                                value={val}
+                                inputMode={f.match === 'text' || f.neg ? 'text' : 'decimal'}
+                                placeholder={f.placeholder || ''}
+                                autoComplete="off"
+                                aria-label={f.label ? plain(f.label) : `Answer ${idx + 1}`}
+                                onChange={(e) => updateField(idx, key, e.target.value)}
+                            />
+                        )}
+                        {f.suffix && (
+                            <span className="hgt-multi-suffix">
+                                <Tex text={f.suffix} />
+                            </span>
+                        )}
+                    </label>
+                )
+            })}
+        </div>
+    )
+}
+
 function Field({ q, value, onChange }) {
     const { type } = q
     const singleLetter = type === 'order' && String(q.a).length === 1
 
+    if (isMulti(q)) return <MultiField q={q} value={value} onChange={onChange} />
     if (isGraph(q)) return <GraphField q={q} value={value} onChange={onChange} />
 
     if (type === 'between') {
@@ -736,7 +1208,8 @@ function Field({ q, value, onChange }) {
             </span>
         )
     }
-    if (OPTIONS[type]) {
+    if (type === 'choice' || OPTIONS[type]) {
+        const opts = type === 'choice' ? q.opts || [] : OPTIONS[type]
         const v = type === 'check' ? value || ['', ''] : value || ''
         const sel = type === 'check' ? v[0] : v
         return (
@@ -747,7 +1220,7 @@ function Field({ q, value, onChange }) {
                     onChange={(e) => onChange(type === 'check' ? [e.target.value, v[1]] : e.target.value)}
                 >
                     <option value="">Choose</option>
-                    {OPTIONS[type].map((o) => (
+                    {opts.map((o) => (
                         <option key={o} value={o}>{o}</option>
                     ))}
                 </select>
@@ -792,19 +1265,43 @@ const Worksheet = ({ homework }) => {
     const [answers, setAnswers] = useState({})
     const [notes, setNotes] = useState({})
     const [results, setResults] = useState(null)
+    const [saveStatus, setSaveStatus] = useState('idle') // idle | saving | saved | error
+    const [saveError, setSaveError] = useState('')
 
     const setAnswer = (i, v) => setAnswers((a) => ({ ...a, [i]: v }))
     const setNote = (i, v) => setNotes((n) => ({ ...n, [i]: v }))
     const answered = Q.filter((q, i) => filled(q, answers[i])).length
 
     const submit = () => {
-        setResults(Q.map((q, i) => ({ q, v: answers[i], note: notes[i], ok: grade(q, answers[i]) })))
+        const graded = Q.map((q, i) => ({ q, v: answers[i], note: notes[i], ok: grade(q, answers[i]) }))
+        setResults(graded)
         window.scrollTo(0, 0)
+
+        setSaveStatus('saving')
+        setSaveError('')
+        axios
+            .post(
+                `${API_BASE}/worksheet/submit-marks`,
+                {
+                    accessCode: homework.access_code,
+                    numCorrect: graded.filter((r) => r.ok).length,
+                },
+                { withCredentials: true }
+            )
+            .then(() => setSaveStatus('saved'))
+            .catch((err) => {
+                console.error('Error saving worksheet score:', err)
+                setSaveError(err.response?.data?.error || err.message || '')
+                setSaveStatus('error')
+            })
     }
+
     const retry = () => {
         setAnswers({})
         setNotes({})
         setResults(null)
+        setSaveStatus('idle')
+        setSaveError('')
         window.scrollTo(0, 0)
     }
 
@@ -821,6 +1318,11 @@ const Worksheet = ({ homework }) => {
                         {pct}% ·{' '}
                         {pct >= 80 ? 'Strong work.' : pct >= 60 ? 'Good effort. Review the ones marked wrong.' : 'Keep practising. Check the correct answers below.'}
                     </p>
+                    <p className="hgt-sub">
+                        {saveStatus === 'saving' && 'Saving your score…'}
+                        {saveStatus === 'saved' && 'Score saved'}
+                        {saveStatus === 'error' && `Couldn't save your score${saveError ? ` (${saveError})` : ''}`}
+                    </p>
                 </div>
                 <div className="hgt-bar">
                     <button onClick={() => downloadFile(`${homework.access_code}-results.html`, buildDownload(Q, homework, results))}>Download results</button>
@@ -828,7 +1330,7 @@ const Worksheet = ({ homework }) => {
                 </div>
                 <div className="hgt-grid">
                     {results.map(({ q, v, note, ok }, i) => (
-                        <div key={i} className={`hgt-q ${ok ? 'hgt-ok' : 'hgt-no'}${q.full ? ' hgt-full' : ''}`}>
+                        <div key={i} className={questionCardClass(q, ok ? 'hgt-ok' : 'hgt-no')}>
                             <p className="hgt-text"><span className="hgt-n">{i + 1}.</span><Tex text={q.q} /></p>
                             <Items q={q} />
                             <p className="hgt-res">
@@ -839,9 +1341,10 @@ const Worksheet = ({ homework }) => {
                             {q.note && <p className="hgt-res hgt-mut">{q.note}: {note || '(blank)'}</p>}
                             {q.why && <p className="hgt-res hgt-mut"><Tex text={q.why} /></p>}
                             {q.tri && <Figure className="hgt-fig" svg={triangle(q.tri)} />}
+                            {q.simtri && <Figure className="hgt-fig hgt-simtri" svg={simTriSvg(q)} />}
                             {q.nl && (q.rev || q.type === 'pick') && <Figure className="hgt-nl" svg={numberLine(q.nl.min, q.nl.max, q.nl.pts)} />}
                             {q.graph && <Figure className="hgt-graph" svg={staticSvg(q)} />}
-                            {q.shape && <Figure className="hgt-fig" svg={shapeSvg(q.shape)} />}
+                            {q.shape && <Figure className={`hgt-fig${q.shape.kind === 'simtri' ? ' hgt-simtri' : ''}`} svg={shapeSvg(q.shape)} />}
                             {isGraph(q) && <Figure className="hgt-graph" svg={plotSvg(q, v, true)} />}
                         </div>
                     ))}
@@ -861,11 +1364,12 @@ const Worksheet = ({ homework }) => {
             </button>
             <div className="hgt-grid">
                 {Q.map((q, i) => (
-                    <div key={i} className={`hgt-q${q.full ? ' hgt-full' : ''}`}>
+                    <div key={i} className={questionCardClass(q)}>
                         <p className="hgt-text"><span className="hgt-n">{i + 1}.</span><Tex text={q.q} /></p>
                         <Items q={q} />
+                        {q.simtri && <Figure className="hgt-fig hgt-simtri" svg={simTriSvg(q)} />}
                         {q.graph && <Figure className="hgt-graph" svg={staticSvg(q)} />}
-                        {q.shape && <Figure className="hgt-fig" svg={shapeSvg(q.shape)} />}
+                        {q.shape && <Figure className={`hgt-fig${q.shape.kind === 'simtri' ? ' hgt-simtri' : ''}`} svg={shapeSvg(q.shape)} />}
                         <Field q={q} value={answers[i]} onChange={(v) => setAnswer(i, v)} />
                         {q.note && (
                             <input
