@@ -20,6 +20,18 @@ const API_BASE =
 // GRADE 10
 // CODES: SLOPE10 (4.1), ROC10 (4.2), LINFN10 (4.3)
 
+// GRADE 11
+// CODES: SEQ11, FUNC11
+
+// QUESTION TYPES ADDED FOR FUNC11
+//  choice : dropdown built from q.opts, graded by exact match with q.a
+//  seg    : student clicks the endpoints of a segment. Click a spot = closed dot, click the dot again = open dot,
+//           click once more = remove. q.ends = [{ p: [x, y], open: true|false }, ...]
+//  multi  : a field may be a dropdown, { opts: ['<', '≤'], a: '≤' }. Use q.sep (e.g. ' ') to control how the student's answer is shown
+//  static graphs (q.graph) also accept
+//           paths: [{ pts: [[x, y], ...], a: 'open'|'closed', b: 'open'|'closed', labels: false, dashed: true }]
+//           dots:  [{ p: [x, y], open: true|false, label: false }]
+
 /* ---------- helpers ---------- */
 
 // Renders text with inline LaTeX, e.g. "Round $\sqrt{40}$ to the nearest tenth."
@@ -53,11 +65,17 @@ const fracTex = (s) => {
 const plain = (t) =>
     String(t)
         .replace(/\\dfrac\{([^}]*)\}\{([^}]*)\}/g, '($1/$2)')
+        .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, '($1/$2)')
         .replace(/\\sqrt\{([^}]*)\}/g, '√($1)')
         .replace(/\\approx/g, '≈')
         .replace(/\\text\{([^}]*)\}/g, '$1')
         .replace(/\\pi/g, 'π')
         .replace(/\\times/g, '×')
+        .replace(/\\cdot/g, '·')
+        .replace(/\\dots/g, '…')
+        .replace(/\\le(?:q)?(?![a-zA-Z])/g, '≤')
+        .replace(/\\ge(?:q)?(?![a-zA-Z])/g, '≥')
+        .replace(/\\,/g, ' ')
         .replace(/\^2/g, '²')
         .replace(/\$/g, '')
 
@@ -116,9 +134,11 @@ function trigEval(spec, x) {
 // 'plot'     = line question: place 2 points (minus any given), any two points on the line are accepted
 // 'parabola' = place the vertex plus two other points on y = coef(x - h)^2 + k
 // 'trig'     = place points on y = a * fn(k(x - h)) + c where fn is 'sin', 'cos', or 'tan'
-const isGraph = (q) => q.type === 'plot' || q.type === 'parabola' || q.type === 'trig'
+// 'seg'      = place the endpoints of a segment, each as an open or closed dot (see q.ends)
+const isGraph = (q) => q.type === 'plot' || q.type === 'parabola' || q.type === 'trig' || q.type === 'seg'
 const plotNeed = (q) => {
     if (q.type === 'parabola') return 3
+    if (q.type === 'seg') return (q.ends || []).length
     if (q.type === 'trig') return (q.need || 3) - (q.given || []).length
     return 2 - (q.given || []).length
 }
@@ -129,6 +149,7 @@ const getMultiFields = (q) => (Array.isArray(q.fields) ? q.fields : [])
 const gradeSingleField = (field, rawVal) => {
     const valStr = String(rawVal ?? '').trim()
     if (!valStr) return false
+    if (field.opts) return valStr === String(field.a ?? '').trim()
     if (field.match === 'text') {
         return valStr.toLowerCase() === String(field.a ?? '').trim().toLowerCase()
     }
@@ -200,6 +221,17 @@ function grade(q, v) {
                 (p) => Math.abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) < 1e-6
             )
         }
+        case 'seg': {
+            // every required endpoint must be matched by a different placed point with the same open/closed state
+            if (!filled(q, v)) return false
+            const used = new Set()
+            return q.ends.every((e) => {
+                const j = v.findIndex((p, idx) => !used.has(idx) && same(p, e.p) && Boolean(p[2]) === Boolean(e.open))
+                if (j < 0) return false
+                used.add(j)
+                return true
+            })
+        }
         case 'parabola': {
             if (!filled(q, v)) return false
             const [h, k] = q.vertex
@@ -217,7 +249,7 @@ function grade(q, v) {
             }
             return distinct && v.every(onTrig)
         }
-        default: // tf, cmp, pick
+        default: // tf, cmp, pick, choice
             return v === q.a
     }
 }
@@ -232,8 +264,9 @@ const showAnswer = (q, v) => {
                 const text = String(raw ?? '').trim() || '(blank)'
                 return `${label}${fracTex(text)}${f.suffix ? ` ${f.suffix}` : ''}`
             })
-            .join(' ; ')
+            .join(q.sep ?? ' ; ')
     }
+    if (q.type === 'seg') return v.map((p) => `${p[2] ? 'open' : 'closed'} dot at ${ptText(p)}`).join(', ')
     if (q.type === 'parabola' || q.type === 'trig') return v.map(ptText).join(', ')
     if (q.type === 'plot') return [...(q.given || []), ...v].map(ptText).join(' and ')
     if (q.type === 'between') return v.join(' and ')
@@ -255,6 +288,8 @@ const showCorrect = (q) => {
             })
             .join(' ; ')
     }
+    if (q.type === 'seg')
+        return (q.ends || []).map((e) => `${e.open ? 'open' : 'closed'} dot at ${ptText(e.p)}`).join(' and ')
     if (q.type === 'parabola') return `Vertex ${ptText(q.vertex)} and two other points on the parabola`
     if (q.type === 'trig') return `Points on the ${q.trig?.fn || 'trig'} graph`
     if (q.type === 'plot')
@@ -416,6 +451,10 @@ function clipLine(p, d, b) {
     return [[p[0] + t0 * d[0], p[1] + t0 * d[1]], [p[0] + t1 * d[0], p[1] + t1 * d[1]]]
 }
 
+// o = { given, pts, line, key, curveKey, trigKey, paths, dots }
+//   pts   : student points, [x, y] or [x, y, open]
+//   paths : polylines { pts, a, b, labels, dashed }, a / b = 'open' | 'closed' draws a dot on the first / last point
+//   dots  : loose points { p, open, label }
 function graphSvg(spec, o = {}) {
     const { g, W, H, PL, PT, PW, PH, xc, yc, X, Y } = graphGeom(spec)
     const n = (v) => String(Number(v.toFixed(6)))
@@ -489,27 +528,59 @@ function graphSvg(spec, o = {}) {
         }
         return d ? `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"/>` : ''
     }
-    const dot = (p, hollow) => {
+    // hollow = a "given" point (outline only). open = an open dot (white centre, so a line ends cleanly at it)
+    const dot = (p, hollow, open = false, label = true) => {
         const px = X(p[0])
         const py = Y(p[1])
         const right = px > W - 90
+        const look = open
+            ? 'fill="#ffffff" stroke-width="2.5" style="stroke:var(--hgt-ac,#0b7a8c)"'
+            : hollow
+                ? 'fill="none" stroke-width="2.5" style="stroke:var(--hgt-ac,#0b7a8c)"'
+                : 'style="fill:var(--hgt-ac,#0b7a8c)"'
         return (
-            `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${hollow ? 5 : 6}" ` +
-            (hollow ? 'fill="none" stroke-width="2.5" style="stroke:var(--hgt-ac,#0b7a8c)"' : 'style="fill:var(--hgt-ac,#0b7a8c)"') +
-            '/>' +
-            `<text x="${(right ? px - 9 : px + 9).toFixed(1)}" y="${Math.max(PT + 12, py - 9).toFixed(1)}" text-anchor="${right ? 'end' : 'start'}" font-size="12" font-weight="700" fill="currentColor">${ptText(p.map((v) => Number(v.toFixed(6))))}</text>`
+            `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${hollow || open ? 5 : 6}" ${look}/>` +
+            (label
+                ? `<text x="${(right ? px - 9 : px + 9).toFixed(1)}" y="${Math.max(PT + 12, py - 9).toFixed(1)}" text-anchor="${right ? 'end' : 'start'}" font-size="12" font-weight="700" fill="currentColor">${ptText(p.slice(0, 2).map((v) => Number(v.toFixed(6))))}</text>`
+                : '')
+        )
+    }
+    const path = (pt) => {
+        const P = pt.pts || []
+        if (P.length < 2) return ''
+        const d = P.map((p, i) => `${i ? 'L' : 'M'}${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join('')
+        return `<path d="${d}" fill="none" stroke-linecap="round" stroke-linejoin="round" ${pt.dashed
+            ? 'stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"'
+            : 'stroke-width="3" style="stroke:var(--hgt-ac,#0b7a8c)"'}/>`
+    }
+    const pathEnds = (pt) => {
+        const P = pt.pts || []
+        if (P.length < 2) return ''
+        const lab = pt.labels !== false
+        return (
+            (pt.a ? dot(P[0], false, pt.a === 'open', lab) : '') +
+            (pt.b ? dot(P[P.length - 1], false, pt.b === 'open', lab) : '')
         )
     }
 
     s += trigCurve(o.trigKey) + curve(o.curveKey) + line(o.key, true) + line(o.line, false)
+        ; (o.paths || []).forEach((pt) => (s += path(pt)))
         ; (o.given || []).forEach((p) => (s += dot(p, true)))
-        ; (o.pts || []).forEach((p) => (s += dot(p, false)))
+        ; (o.paths || []).forEach((pt) => (s += pathEnds(pt)))
+        ; (o.dots || []).forEach((d) => (s += dot(d.p, false, !!d.open, d.label !== false)))
+        ; (o.pts || []).forEach((p) => (s += dot(p, false, p[2] === true)))
     return s + '</svg>'
 }
 
 const plotSvg = (q, v, reveal) => {
     const given = q.given || []
     const pts = Array.isArray(v) ? v : []
+    if (q.type === 'seg') {
+        const paths = []
+        if (reveal) paths.push({ pts: (q.ends || []).map((e) => e.p), dashed: true })
+        if (pts.length === 2) paths.push({ pts: pts.map((p) => [p[0], p[1]]) })
+        return graphSvg(q, { pts, paths })
+    }
     if (q.type === 'parabola')
         return graphSvg(q, {
             pts,
@@ -525,7 +596,13 @@ const plotSvg = (q, v, reveal) => {
     return graphSvg(q, { given, pts, line: both.length === 2 ? both : null, key: reveal ? q.line : null })
 }
 
-const staticSvg = (q) => graphSvg(q.graph, { given: q.graph.pts, line: q.graph.line })
+const staticSvg = (q) =>
+    graphSvg(q.graph, {
+        given: q.graph.pts,
+        line: q.graph.line,
+        paths: q.graph.paths,
+        dots: q.graph.dots,
+    })
 
 /* ---------- geometry & similar triangles diagrams ---------- */
 
@@ -927,11 +1004,13 @@ function buildDownload(Q, hw, res) {
         const r = res && res[i]
         const fields = getMultiFields(q)
         const blank = isMulti(q)
-            ? fields.map((f) => `${f.label ? `${f.label}: ` : ''}______${f.suffix ? ` ${f.suffix}` : ''}`).join(' , ')
+            ? fields.map((f) => `${f.label ? `${f.label}: ` : ''}______${f.suffix ? ` ${plain(f.suffix)}` : ''}`).join(' , ')
             : {
                 num: '______', frac: '______', est: '______', between: '____ and ____', two: '____ and ____', cmp: '____',
                 pick: '____', order: '__________', tf: 'Yes / No', check: 'Correct / Incorrect: ______',
+                choice: (q.opts || []).join(' / '),
                 plot: 'Plot on the grid below',
+                seg: 'Plot the endpoints on the grid below, using open or closed dots',
                 parabola: 'Plot the vertex and two other points on the grid below',
                 trig: 'Plot points on the trig graph below',
             }[q.type] || '______'
@@ -997,6 +1076,7 @@ function GraphField({ q, value, onChange }) {
     const need = plotNeed(q)
     const pts = Array.isArray(value) ? value : []
     const geom = graphGeom(q)
+    const isSegQ = q.type === 'seg'
 
     const place = (e) => {
         const box = e.currentTarget.querySelector('svg').getBoundingClientRect()
@@ -1006,6 +1086,14 @@ function GraphField({ q, value, onChange }) {
         )
         if (!p || (q.given || []).some((g) => same(g, p))) return
         const hit = pts.findIndex((x) => same(x, p))
+
+        if (isSegQ) {
+            // new spot = closed dot, click it again = open dot, click once more = remove
+            if (hit < 0) return onChange([...pts, [p[0], p[1], false]].slice(-need))
+            if (!pts[hit][2]) return onChange(pts.map((x, j) => (j === hit ? [x[0], x[1], true] : x)))
+            return onChange(pts.filter((_, j) => j !== hit))
+        }
+
         onChange(hit >= 0 ? pts.filter((_, j) => j !== hit) : [...pts, p].slice(-need))
     }
 
@@ -1023,10 +1111,14 @@ function GraphField({ q, value, onChange }) {
                 dangerouslySetInnerHTML={{ __html: plotSvg(q, pts, false) }}
             />
             <p className="hgt-sub">
-                {left > 0
-                    ? `Click the grid to place ${left} more point${left > 1 ? 's' : ''}.`
-                    : `${doneLabel} Click a point to remove it, or click another spot to replace the oldest point.`}
-                {pts.length > 0 && <> Your points: {pts.map(ptText).join(', ')}</>}
+                {isSegQ
+                    ? `${left > 0 ? `Place ${left} more endpoint${left > 1 ? 's' : ''}. ` : ''}Click the grid to place a closed dot. Click a dot again to make it open, and once more to remove it.`
+                    : left > 0
+                        ? `Click the grid to place ${left} more point${left > 1 ? 's' : ''}.`
+                        : `${doneLabel} Click a point to remove it, or click another spot to replace the oldest point.`}
+                {pts.length > 0 && (
+                    <> Your points: {pts.map((p) => (isSegQ ? `${ptText(p)} ${p[2] ? 'open' : 'closed'}` : ptText(p))).join(', ')}</>
+                )}
             </p>
             {pts.length > 0 && (
                 <button type="button" className="hgt-alt" onClick={() => onChange([])}>
@@ -1063,14 +1155,27 @@ function MultiField({ q, value, onChange }) {
                                 <Tex text={f.label} />
                             </span>
                         )}
-                        <input
-                            value={val}
-                            inputMode={f.match === 'text' ? 'text' : 'decimal'}
-                            placeholder={f.placeholder || ''}
-                            autoComplete="off"
-                            aria-label={f.label ? plain(f.label) : `Answer ${idx + 1}`}
-                            onChange={(e) => updateField(idx, key, e.target.value)}
-                        />
+                        {f.opts ? (
+                            <select
+                                value={val}
+                                aria-label={f.label ? plain(f.label) : `Answer ${idx + 1}`}
+                                onChange={(e) => updateField(idx, key, e.target.value)}
+                            >
+                                <option value="">Choose</option>
+                                {f.opts.map((o) => (
+                                    <option key={o} value={o}>{o}</option>
+                                ))}
+                            </select>
+                        ) : (
+                            <input
+                                value={val}
+                                inputMode={f.match === 'text' || f.neg ? 'text' : 'decimal'}
+                                placeholder={f.placeholder || ''}
+                                autoComplete="off"
+                                aria-label={f.label ? plain(f.label) : `Answer ${idx + 1}`}
+                                onChange={(e) => updateField(idx, key, e.target.value)}
+                            />
+                        )}
                         {f.suffix && (
                             <span className="hgt-multi-suffix">
                                 <Tex text={f.suffix} />
@@ -1110,7 +1215,8 @@ function Field({ q, value, onChange }) {
             </span>
         )
     }
-    if (OPTIONS[type]) {
+    if (type === 'choice' || OPTIONS[type]) {
+        const opts = type === 'choice' ? q.opts || [] : OPTIONS[type]
         const v = type === 'check' ? value || ['', ''] : value || ''
         const sel = type === 'check' ? v[0] : v
         return (
@@ -1121,7 +1227,7 @@ function Field({ q, value, onChange }) {
                     onChange={(e) => onChange(type === 'check' ? [e.target.value, v[1]] : e.target.value)}
                 >
                     <option value="">Choose</option>
-                    {OPTIONS[type].map((o) => (
+                    {opts.map((o) => (
                         <option key={o} value={o}>{o}</option>
                     ))}
                 </select>
