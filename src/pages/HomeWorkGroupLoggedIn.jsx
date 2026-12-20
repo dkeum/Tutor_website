@@ -15,7 +15,7 @@ const API_BASE =
 // CODES: FRAC8, FDP8, DECOPS8, GEOM8, GEOM8B
 
 // GRADE 9
-// CODES: SQRT9 , EXPO9, POLY9
+// CODES: SQRT9 , EXPO9, POLY9, LINREL9
 
 // GRADE 10
 // CODES: SLOPE10 (4.1), ROC10 (4.2), LINFN10 (4.3), FACT10
@@ -33,6 +33,7 @@ const API_BASE =
 //  static graphs (q.graph) also accept
 //           paths: [{ pts: [[x, y], ...], a: 'open'|'closed', b: 'open'|'closed', labels: false, dashed: true }]
 //           dots:  [{ p: [x, y], open: true|false, label: false }]
+//  tables (q.table) : { orientation?: 'vertical'|'horizontal', cols?: ['x','y'], rows: [[x, y], ...] }
 
 /* ---------- helpers ---------- */
 
@@ -99,12 +100,128 @@ const toNumber = (s) => {
     return s === '' ? NaN : Number(s)
 }
 
-/* ---------- factored-form grading ---------- */
+/* ---------- table-of-values helper & component ---------- */
 
-// Used by the 'factor' question type. Both the student's answer and the stored answer q.a go through canonFactored(),
-// so the order of the factors, the order of the terms and sign tricks like (3-x)(-3-x) all compare equal.
-// The answer must be factored completely: a bracket that still has a common number in it, such as (2x-6), does not match.
-// Students type things like  2(x+3)(x-1)  or  10p(p-14)(p+14)  or  (4n-3)^2  (use ^ for exponents).
+function generateLinearTable({ m, b, xs, blanks = [], cols = ['x', 'y'], orientation = 'horizontal' }) {
+    const blankSet = new Set(blanks)
+    const rows = xs.map((x, idx) => {
+        const y = m * x + b
+        const hideY = blankSet.has(x) || blankSet.has(idx)
+        return [x, hideY ? null : y]
+    })
+    return { orientation, cols, rows }
+}
+
+const isBlankCell = (val) => val === null || val === undefined || val === '' || val === '?'
+
+const TableOfValues = ({ table }) => {
+    if (!table || !Array.isArray(table.rows) || table.rows.length === 0) return null
+    const cols = Array.isArray(table.cols) && table.cols.length > 0 ? table.cols : ['x', 'y']
+    const orientation = table.orientation || 'vertical'
+
+    if (orientation === 'horizontal') {
+        return (
+            <div className="hgt-table-wrap" style={{ overflowX: 'auto', margin: '8px 0' }}>
+                <table className="hgt-table" style={{ borderCollapse: 'collapse', width: '100%' }}>
+                    <tbody>
+                        {cols.map((col, cIdx) => (
+                            <tr key={col}>
+                                <th
+                                    scope="row"
+                                    style={{ border: '1px solid currentColor', padding: '6px 10px', textAlign: 'left' }}
+                                >
+                                    <Tex text={col} />
+                                </th>
+                                {table.rows.map((row, rIdx) => {
+                                    const val = Array.isArray(row) ? row[cIdx] : row?.[col]
+                                    return (
+                                        <td
+                                            key={rIdx}
+                                            style={{ border: '1px solid currentColor', padding: '6px 10px', textAlign: 'center' }}
+                                        >
+                                            {isBlankCell(val) ? '____' : <Tex text={String(val)} />}
+                                        </td>
+                                    )
+                                })}
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+        )
+    }
+
+    return (
+        <div className="hgt-table-wrap" style={{ overflowX: 'auto', margin: '8px 0' }}>
+            <table className="hgt-table" style={{ borderCollapse: 'collapse', maxWidth: '320px', width: '100%' }}>
+                <thead>
+                    <tr>
+                        {cols.map((col) => (
+                            <th
+                                key={col}
+                                scope="col"
+                                style={{ border: '1px solid currentColor', padding: '6px 10px', textAlign: 'center' }}
+                            >
+                                <Tex text={col} />
+                            </th>
+                        ))}
+                    </tr>
+                </thead>
+                <tbody>
+                    {table.rows.map((row, rIdx) => (
+                        <tr key={rIdx}>
+                            {cols.map((col, cIdx) => {
+                                const val = Array.isArray(row) ? row[cIdx] : row?.[col]
+                                return (
+                                    <td
+                                        key={col}
+                                        style={{ border: '1px solid currentColor', padding: '6px 10px', textAlign: 'center' }}
+                                    >
+                                        {isBlankCell(val) ? '____' : <Tex text={String(val)} />}
+                                    </td>
+                                )
+                            })}
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    )
+}
+
+function tableHtml(t) {
+    if (!t || !Array.isArray(t.rows) || t.rows.length === 0) return ''
+    const cols = Array.isArray(t.cols) && t.cols.length > 0 ? t.cols : ['x', 'y']
+    if (t.orientation === 'horizontal') {
+        const body = cols
+            .map((col, cIdx) => {
+                const cells = t.rows
+                    .map((row) => {
+                        const val = Array.isArray(row) ? row[cIdx] : row?.[col]
+                        return `<td style="text-align:center">${isBlankCell(val) ? '____' : esc(plain(String(val)))}</td>`
+                    })
+                    .join('')
+                return `<tr><th style="text-align:left">${esc(plain(col))}</th>${cells}</tr>`
+            })
+            .join('')
+        return `<table border="1" cellspacing="0" cellpadding="6" style="margin:6px 0;border-collapse:collapse">${body}</table>`
+    }
+    const head = `<tr>${cols.map((c) => `<th>${esc(plain(c))}</th>`).join('')}</tr>`
+    const body = t.rows
+        .map((row) => {
+            const cells = cols
+                .map((col, cIdx) => {
+                    const val = Array.isArray(row) ? row[cIdx] : row?.[col]
+                    return `<td style="text-align:center">${isBlankCell(val) ? '____' : esc(plain(String(val)))}</td>`
+                })
+                .join('')
+            return `<tr>${cells}</tr>`
+        })
+        .join('')
+    return `<table border="1" cellspacing="0" cellpadding="6" style="margin:6px 0;border-collapse:collapse"><thead>${head}</thead><tbody>${body}</tbody></table>`
+}
+
+/* ---------- factored-form grading ---------- */
 
 const gcdInt = (a, b) => {
     a = Math.abs(a)
@@ -113,7 +230,6 @@ const gcdInt = (a, b) => {
     return a
 }
 
-// polynomial = Map<monomialKey, coefficient>. monomialKey is e.g. "a1b2" (letters sorted), '' for the constant term
 const polyConst = (c) => new Map(c === 0 ? [] : [['', c]])
 const polyAdd = (p, q) => {
     const r = new Map(p)
@@ -143,7 +259,6 @@ const polyMul = (p, q) => {
 }
 const monoDegree = (k) => [...k.matchAll(/(\d+)/g)].reduce((s, m) => s + Number(m[1]), 0)
 
-// text -> syntax tree, or null if the text is not a valid algebra expression
 function parseAlg(text) {
     const src = String(text)
         .replace(/[−–—]/g, '-')
@@ -251,7 +366,6 @@ const astPoly = (n) => {
     return total
 }
 
-// "x^2 - 9" -> one irreducible-looking factor; a single term such as 6x^2 is split into a number and letters
 function polyFactor(P, acc) {
     if (P.size === 0) {
         acc.c = 0
@@ -268,7 +382,7 @@ function polyFactor(P, acc) {
     )
     const g = entries.reduce((m, [, c]) => gcdInt(m, c), 0)
     const sign = entries[0][1] < 0 ? -1 : 1
-    if (g !== 1) acc.sloppy = true // a bracket still has a common number in it, so it is not factored completely
+    if (g !== 1) acc.sloppy = true
     acc.c *= g * sign
     const key = '(' + entries.map(([k, c]) => `${k}:${c / (g * sign)}`).join(',') + ')'
     acc.f.set(key, (acc.f.get(key) || 0) + 1)
@@ -284,7 +398,6 @@ function collectFactors(n, acc) {
     } else polyFactor(astPoly(n), acc)
 }
 
-// text -> a string that is identical for every equivalent completely-factored form, or null if it can't be read
 function canonFactored(text) {
     try {
         const tree = parseAlg(text)
@@ -305,12 +418,9 @@ const isWideQuestion = (q) =>
 const questionCardClass = (q, extra = '') =>
     `hgt-q${extra ? ` ${extra}` : ''}${isWideQuestion(q) ? ' hgt-full hgt-col-2' : ''}`
 
-// graph questions: how many points the student still has to place (a question may give one point for free)
 const same = (a, b) => a[0] === b[0] && a[1] === b[1]
 const ptText = (p) => `(${p[0]}, ${p[1]})`
 
-// trig spec: { fn: 'sin' | 'cos' | 'tan', a, k, h, c, unit: 'deg' | 'rad' }
-// default unit is 'deg' unless unit === 'rad'
 function trigAngle(spec, x) {
     const k = spec.k ?? 1
     const h = spec.h ?? 0
@@ -332,10 +442,6 @@ function trigEval(spec, x) {
     return a * Math.sin(rad) + c
 }
 
-// 'plot'     = line question: place 2 points (minus any given), any two points on the line are accepted
-// 'parabola' = place the vertex plus two other points on y = coef(x - h)^2 + k
-// 'trig'     = place points on y = a * fn(k(x - h)) + c where fn is 'sin', 'cos', or 'tan'
-// 'seg'      = place the endpoints of a segment, each as an open or closed dot (see q.ends)
 const isGraph = (q) => q.type === 'plot' || q.type === 'parabola' || q.type === 'trig' || q.type === 'seg'
 const plotNeed = (q) => {
     if (q.type === 'parabola') return 3
@@ -427,7 +533,6 @@ function grade(q, v) {
             )
         }
         case 'seg': {
-            // every required endpoint must be matched by a different placed point with the same open/closed state
             if (!filled(q, v)) return false
             const used = new Set()
             return q.ends.every((e) => {
@@ -454,7 +559,7 @@ function grade(q, v) {
             }
             return distinct && v.every(onTrig)
         }
-        default: // tf, cmp, pick, choice
+        default:
             return v === q.a
     }
 }
@@ -574,7 +679,6 @@ function polygeomFig(s) {
         )
     }
 
-    // Default: rectangle ('rect')
     const rx = 70
     const ry = 55
     const rw = 160
@@ -586,8 +690,6 @@ function polygeomFig(s) {
     )
 }
 
-
-// Right triangle, right angle bottom-left. t = { v, h, vl, hl, cl } (leg sizes, leg labels, hypotenuse label)
 function triangle(t) {
     const W = 280
     const H = 170
@@ -656,10 +758,6 @@ function clipLine(p, d, b) {
     return [[p[0] + t0 * d[0], p[1] + t0 * d[1]], [p[0] + t1 * d[0], p[1] + t1 * d[1]]]
 }
 
-// o = { given, pts, line, key, curveKey, trigKey, paths, dots }
-//   pts   : student points, [x, y] or [x, y, open]
-//   paths : polylines { pts, a, b, labels, dashed }, a / b = 'open' | 'closed' draws a dot on the first / last point
-//   dots  : loose points { p, open, label }
 function graphSvg(spec, o = {}) {
     const { g, W, H, PL, PT, PW, PH, xc, yc, X, Y } = graphGeom(spec)
     const n = (v) => String(Number(v.toFixed(6)))
@@ -733,7 +831,6 @@ function graphSvg(spec, o = {}) {
         }
         return d ? `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="7 5"/>` : ''
     }
-    // hollow = a "given" point (outline only). open = an open dot (white centre, so a line ends cleanly at it)
     const dot = (p, hollow, open = false, label = true) => {
         const px = X(p[0])
         const py = Y(p[1])
@@ -969,7 +1066,6 @@ function cylinderFig(s) {
     )
 }
 
-// Angle mark at vertex B with rays B->A and B->C
 function angleArc(A, B, C, mark, r = 20) {
     if (!mark) return ''
     const len1 = Math.hypot(A[0] - B[0], A[1] - B[1]) || 1
@@ -1071,7 +1167,6 @@ function resolveTriangleSides(verts, sides) {
     ]
 }
 
-// Similar triangles diagram: side-by-side ('side') or crossing ('bowtie')
 function simTriFig(s) {
     if (s.mode === 'bowtie' || s.bowtie) {
         const b = s.bowtie || s
@@ -1226,6 +1321,7 @@ function buildDownload(Q, hw, res) {
         const items = q.items
             ? '<p>' + q.items.map((t, j) => 'ABCD'[j] + '. ' + esc(plain(t))).join(' &nbsp; ') + '</p>'
             : ''
+        const tbl = q.table ? tableHtml(q.table) : ''
         const note = q.note ? `<p>${esc(q.note)}: ${r ? esc(r.note || '(blank)') : '______________________'}</p>` : ''
         const why = r && q.why ? `<p><i>${esc(plain(q.why))}</i></p>` : ''
         const fig = q.tri ? `<div class="fig">${triangle(q.tri)}</div>` : ''
@@ -1235,7 +1331,7 @@ function buildDownload(Q, hw, res) {
             ? `<div class="fig">${plotSvg(q, r ? r.v : null, !!r)}</div>`
             : q.graph ? `<div class="fig">${staticSvg(q)}</div>` : ''
         const shape = q.shape ? `<div class="fig${q.shape.kind === 'simtri' ? ' fig-wide' : ''}">${shapeSvg(q.shape)}</div>` : ''
-        return `<div class="q"><b>${i + 1}.</b> ${esc(plain(q.q))}${items}${fig}${sim}${nl}${graph}${shape}<p>${answerLine}</p>${note}${why}</div>`
+        return `<div class="q"><b>${i + 1}.</b> ${esc(plain(q.q))}${items}${tbl}${fig}${sim}${nl}${graph}${shape}<p>${answerLine}</p>${note}${why}</div>`
     }).join('')
     const top = res
         ? `<p><b>Score: ${res.filter((r) => r.ok).length} / ${Q.length}</b></p>`
@@ -1293,7 +1389,6 @@ function GraphField({ q, value, onChange }) {
         const hit = pts.findIndex((x) => same(x, p))
 
         if (isSegQ) {
-            // new spot = closed dot, click it again = open dot, click once more = remove
             if (hit < 0) return onChange([...pts, [p[0], p[1], false]].slice(-need))
             if (!pts[hit][2]) return onChange(pts.map((x, j) => (j === hit ? [x[0], x[1], true] : x)))
             return onChange(pts.filter((_, j) => j !== hit))
@@ -1564,6 +1659,7 @@ const Worksheet = ({ homework, onExit }) => {
                         <div key={i} className={questionCardClass(q, ok ? 'hgt-ok' : 'hgt-no')}>
                             <p className="hgt-text"><span className="hgt-n">{i + 1}.</span><Tex text={q.q} /></p>
                             <Items q={q} />
+                            <TableOfValues table={q.table} />
                             <p className="hgt-res">
                                 <span className={`hgt-tag ${ok ? 'hgt-ok' : 'hgt-no'}`}>{ok ? '✓' : '✗'}</span>{' '}
                                 {filled(q, v) ? <Tex text={showAnswer(q, v)} /> : '(blank)'}
@@ -1598,6 +1694,7 @@ const Worksheet = ({ homework, onExit }) => {
                     <div key={i} className={questionCardClass(q)}>
                         <p className="hgt-text"><span className="hgt-n">{i + 1}.</span><Tex text={q.q} /></p>
                         <Items q={q} />
+                        <TableOfValues table={q.table} />
                         {q.simtri && <Figure className="hgt-fig hgt-simtri" svg={simTriSvg(q)} />}
                         {q.graph && <Figure className="hgt-graph" svg={staticSvg(q)} />}
                         {q.shape && <Figure className={`hgt-fig${q.shape.kind === 'simtri' ? ' hgt-simtri' : ''}`} svg={shapeSvg(q.shape)} />}
