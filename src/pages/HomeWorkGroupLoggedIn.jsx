@@ -18,7 +18,7 @@ const API_BASE =
 // CODES: SQRT9 , EXPO9, POLY9
 
 // GRADE 10
-// CODES: SLOPE10 (4.1), ROC10 (4.2), LINFN10 (4.3)
+// CODES: SLOPE10 (4.1), ROC10 (4.2), LINFN10 (4.3), FACT10
 
 // GRADE 11
 // CODES: SEQ11, FUNC11
@@ -28,6 +28,8 @@ const API_BASE =
 //  seg    : student clicks the endpoints of a segment. Click a spot = closed dot, click the dot again = open dot,
 //           click once more = remove. q.ends = [{ p: [x, y], open: true|false }, ...]
 //  multi  : a field may be a dropdown, { opts: ['<', '≤'], a: '≤' }. Use q.sep (e.g. ' ') to control how the student's answer is shown
+//  factor : student types a factored expression, e.g. 2(x+3)(x-1). q.a is the completely factored answer as text, q.disp the LaTeX version.
+//           Any order of factors is accepted, but it must be factored completely (see canonFactored)
 //  static graphs (q.graph) also accept
 //           paths: [{ pts: [[x, y], ...], a: 'open'|'closed', b: 'open'|'closed', labels: false, dashed: true }]
 //           dots:  [{ p: [x, y], open: true|false, label: false }]
@@ -95,6 +97,205 @@ const toNumber = (s) => {
     m = s.match(/^(-?\d+)\s*\/\s*(\d+)$/)
     if (m) return Number(m[1]) / Number(m[2])
     return s === '' ? NaN : Number(s)
+}
+
+/* ---------- factored-form grading ---------- */
+
+// Used by the 'factor' question type. Both the student's answer and the stored answer q.a go through canonFactored(),
+// so the order of the factors, the order of the terms and sign tricks like (3-x)(-3-x) all compare equal.
+// The answer must be factored completely: a bracket that still has a common number in it, such as (2x-6), does not match.
+// Students type things like  2(x+3)(x-1)  or  10p(p-14)(p+14)  or  (4n-3)^2  (use ^ for exponents).
+
+const gcdInt = (a, b) => {
+    a = Math.abs(a)
+    b = Math.abs(b)
+    while (b) [a, b] = [b, a % b]
+    return a
+}
+
+// polynomial = Map<monomialKey, coefficient>. monomialKey is e.g. "a1b2" (letters sorted), '' for the constant term
+const polyConst = (c) => new Map(c === 0 ? [] : [['', c]])
+const polyAdd = (p, q) => {
+    const r = new Map(p)
+    q.forEach((c, k) => {
+        const v = (r.get(k) || 0) + c
+        if (v === 0) r.delete(k)
+        else r.set(k, v)
+    })
+    return r
+}
+const monoMul = (a, b) => {
+    const e = {}
+    for (const m of [a, b]) for (const [, v, n] of m.matchAll(/([a-zA-Z])(\d+)/g)) e[v] = (e[v] || 0) + Number(n)
+    return Object.keys(e).sort().map((v) => v + e[v]).join('')
+}
+const polyMul = (p, q) => {
+    const r = new Map()
+    p.forEach((c1, k1) =>
+        q.forEach((c2, k2) => {
+            const k = monoMul(k1, k2)
+            const v = (r.get(k) || 0) + c1 * c2
+            if (v === 0) r.delete(k)
+            else r.set(k, v)
+        })
+    )
+    return r
+}
+const monoDegree = (k) => [...k.matchAll(/(\d+)/g)].reduce((s, m) => s + Number(m[1]), 0)
+
+// text -> syntax tree, or null if the text is not a valid algebra expression
+function parseAlg(text) {
+    const src = String(text)
+        .replace(/[−–—]/g, '-')
+        .replace(/[×·]/g, '*')
+        .replace(/[[{]/g, '(')
+        .replace(/[\]}]/g, ')')
+        .replace(/²/g, '^2')
+        .replace(/³/g, '^3')
+        .replace(/⁴/g, '^4')
+        .replace(/\s+/g, '')
+    if (!src) return null
+    let i = 0
+    const peek = () => src[i]
+    const isAtomStart = (c) => c !== undefined && (c === '(' || /[a-zA-Z0-9]/.test(c))
+
+    const parseNumber = () => {
+        let j = i
+        while (/\d/.test(src[j] || '')) j++
+        const v = Number(src.slice(i, j))
+        i = j
+        return { k: 'num', v }
+    }
+    const parseAtom = () => {
+        const c = peek()
+        if (c === '(') {
+            i++
+            const inner = parseExpr()
+            if (!inner || peek() !== ')') return null
+            i++
+            return inner
+        }
+        if (/\d/.test(c || '')) return parseNumber()
+        if (/[a-zA-Z]/.test(c || '')) {
+            i++
+            return { k: 'var', v: c }
+        }
+        return null
+    }
+    const parseFactor = () => {
+        const base = parseAtom()
+        if (!base) return null
+        if (peek() === '^') {
+            i++
+            if (!/\d/.test(peek() || '')) return null
+            const e = parseNumber().v
+            if (e > 12) return null
+            return { k: 'pow', base, e }
+        }
+        return base
+    }
+    const parseTerm = () => {
+        let s = 1
+        while (peek() === '+' || peek() === '-') {
+            if (peek() === '-') s = -s
+            i++
+        }
+        const f = []
+        for (; ;) {
+            const x = parseFactor()
+            if (!x) return null
+            f.push(x)
+            if (peek() === '*') {
+                i++
+                continue
+            }
+            if (isAtomStart(peek())) continue
+            break
+        }
+        return { s, f }
+    }
+    function parseExpr() {
+        const terms = []
+        const t0 = parseTerm()
+        if (!t0) return null
+        terms.push(t0)
+        while (peek() === '+' || peek() === '-') {
+            const sign = peek() === '-' ? -1 : 1
+            i++
+            const t = parseTerm()
+            if (!t) return null
+            terms.push({ s: t.s * sign, f: t.f })
+        }
+        return { k: 'sum', terms }
+    }
+
+    const tree = parseExpr()
+    return tree && i === src.length ? tree : null
+}
+
+const astPoly = (n) => {
+    if (n.k === 'num') return polyConst(n.v)
+    if (n.k === 'var') return new Map([[n.v + '1', 1]])
+    if (n.k === 'pow') {
+        const b = astPoly(n.base)
+        let r = polyConst(1)
+        for (let j = 0; j < n.e; j++) r = polyMul(r, b)
+        return r
+    }
+    let total = new Map()
+    n.terms.forEach((t) => {
+        let p = polyConst(t.s)
+        t.f.forEach((x) => (p = polyMul(p, astPoly(x))))
+        total = polyAdd(total, p)
+    })
+    return total
+}
+
+// "x^2 - 9" -> one irreducible-looking factor; a single term such as 6x^2 is split into a number and letters
+function polyFactor(P, acc) {
+    if (P.size === 0) {
+        acc.c = 0
+        return
+    }
+    if (P.size === 1) {
+        const [[k, c]] = [...P.entries()]
+        acc.c *= c
+        for (const [, v, n] of k.matchAll(/([a-zA-Z])(\d+)/g)) acc.f.set(v, (acc.f.get(v) || 0) + Number(n))
+        return
+    }
+    const entries = [...P.entries()].sort(
+        (a, b) => monoDegree(b[0]) - monoDegree(a[0]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
+    )
+    const g = entries.reduce((m, [, c]) => gcdInt(m, c), 0)
+    const sign = entries[0][1] < 0 ? -1 : 1
+    if (g !== 1) acc.sloppy = true // a bracket still has a common number in it, so it is not factored completely
+    acc.c *= g * sign
+    const key = '(' + entries.map(([k, c]) => `${k}:${c / (g * sign)}`).join(',') + ')'
+    acc.f.set(key, (acc.f.get(key) || 0) + 1)
+}
+
+function collectFactors(n, acc) {
+    if (n.k === 'num') acc.c *= n.v
+    else if (n.k === 'var') acc.f.set(n.v, (acc.f.get(n.v) || 0) + 1)
+    else if (n.k === 'pow') for (let j = 0; j < n.e; j++) collectFactors(n.base, acc)
+    else if (n.terms.length === 1) {
+        acc.c *= n.terms[0].s
+        n.terms[0].f.forEach((x) => collectFactors(x, acc))
+    } else polyFactor(astPoly(n), acc)
+}
+
+// text -> a string that is identical for every equivalent completely-factored form, or null if it can't be read
+function canonFactored(text) {
+    try {
+        const tree = parseAlg(text)
+        if (!tree) return null
+        const acc = { c: 1, f: new Map(), sloppy: false }
+        collectFactors(tree, acc)
+        const parts = [...acc.f.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([k, n]) => `${k}^${n}`)
+        return `${acc.sloppy ? '!' : ''}${acc.c || 0}|${parts.join(';')}`
+    } catch {
+        return null
+    }
 }
 
 const letters = (v) => String(v || '').toUpperCase().replace(/[^A-D]/g, '')
@@ -209,6 +410,10 @@ function grade(q, v) {
         }
         case 'order':
             return letters(v) === q.a
+        case 'factor': {
+            const mine = canonFactored(v)
+            return mine !== null && mine === canonFactored(q.a)
+        }
         case 'check':
             return !!v && v[0] === q.a && (q.a === 'Correct' || Math.abs(toNumber(v[1]) - q.fix) <= 0.001)
         case 'plot': {
@@ -1212,6 +1417,26 @@ function Field({ q, value, onChange }) {
                 <input value={v[0]} inputMode="decimal" placeholder="1st value" aria-label="First value" onChange={(e) => onChange([e.target.value, v[1]])} />{' '}
                 and{' '}
                 <input value={v[1]} inputMode="decimal" placeholder="2nd value" aria-label="Second value" onChange={(e) => onChange([v[0], e.target.value])} />
+            </span>
+        )
+    }
+    if (type === 'factor') {
+        return (
+            <span>
+                <input
+                    value={value || ''}
+                    className="hgt-wide"
+                    inputMode="text"
+                    placeholder="e.g. 2(x+3)(x-1)"
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    aria-label="Your factored answer"
+                    onChange={(e) => onChange(e.target.value)}
+                />
+                <span className="hgt-sub" style={{ display: 'block' }}>
+                    Factor completely. Use ^ for exponents, like x^2.
+                </span>
             </span>
         )
     }
