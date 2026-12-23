@@ -91,7 +91,7 @@ const toNumber = (s) => {
         .trim()
         .replace('−', '-') // typographic minus
         .replace(/^\$/, '')
-        .replace(/(\d),(\d{3})(?!\d)/g, '$1$2') // thousands separator
+        .replace(/,(?=\d{3}(?!\d))/g, '') // any number of thousands separators
         .replace(',', '.')
     let m = s.match(/^(-?)(\d+)\s+(\d+)\s*\/\s*(\d+)$/)
     if (m) return (m[1] ? -1 : 1) * (Number(m[2]) + Number(m[3]) / Number(m[4]))
