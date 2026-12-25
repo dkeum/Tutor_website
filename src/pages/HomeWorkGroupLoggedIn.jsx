@@ -81,6 +81,9 @@ const plain = (t) =>
         .replace(/\\,/g, ' ')
         .replace(/\^2/g, '²')
         .replace(/\$/g, '')
+        .replace(/\\div/g, '÷')
+        .replace(/\\square/g, '□')
+        .replace(/(\d)\\dfrac\{([^}]*)\}\{([^}]*)\}/g, '$1 $2/$3')
 
 const esc = (s) =>
     String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -1270,6 +1273,23 @@ function twotriFig(s) {
     return g
 }
 
+function jumpsFig({ min, max, size, count, den = 1 }) {
+    const L = 26
+    const x = (v) => L + ((v - min) * (SIM_W - 2 * L)) / (max - min)
+    const label = (i) => (den === 1 ? (i > 0 ? `+${i}` : i) : i % den === 0 ? i / den : '')
+    let s = fseg([L - 16, 140], [SIM_W - L + 16, 140])
+    for (let i = min; i <= max; i++)
+        s += fseg([x(i), 133], [x(i), 147]) + ftext(label(i), x(i), 168)
+    for (let j = 0; j < count; j++) {
+        const a = x(j * size)
+        const b = x((j + 1) * size)
+        const d = Math.sign(size)
+        s += fseg([a, 105], [b, 105]) + fseg([a, 97], [a, 113]) +
+            `<path d="M${fx(b)} 105l${-10 * d} -6v12z" fill="currentColor"/>`
+    }
+    return s
+}
+
 const FIGS = {
     rprism: rPrismFig,
     tprism: tPrismFig,
@@ -1281,11 +1301,12 @@ const FIGS = {
     twotri: twotriFig,
     simtri: simTriFig,
     polygeom: polygeomFig,
+    jumps: jumpsFig,
 }
 
 const shapeSvg = (s) => {
     if (!s || !FIGS[s.kind]) return ''
-    const isWide = s.kind === 'simtri'
+    const isWide = s.kind === 'simtri' || s.kind === 'jumps'
     const w = isWide ? SIM_W : FIG_W
     const h = isWide ? SIM_H : FIG_H
     const maxW = isWide ? '100%' : `${FIG_W}px`
