@@ -1289,6 +1289,13 @@ function jumpsFig({ min, max, size, count, den = 1 }) {
     }
     return s
 }
+function compositeFig(s) {
+    return (
+        `<path d="${esc(s.d)}" fill-rule="evenodd" fill-opacity=".15" style="fill:var(--hgt-ac,#0b7a8c)" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>` +
+        (s.dash || []).map(([x1, y1, x2, y2]) => fseg([x1, y1], [x2, y2], true)).join('') +
+        (s.labels || []).map(([t, x, y, anchor]) => ftext(t, x, y, anchor)).join('')
+    )
+}
 
 const FIGS = {
     rprism: rPrismFig,
@@ -1302,6 +1309,7 @@ const FIGS = {
     simtri: simTriFig,
     polygeom: polygeomFig,
     jumps: jumpsFig,
+    composite: compositeFig,
 }
 
 const shapeSvg = (s) => {
