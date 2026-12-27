@@ -1628,28 +1628,27 @@ const Worksheet = ({ homework, onExit }) => {
     const setNote = (i, v) => setNotes((n) => ({ ...n, [i]: v }))
     const answered = Q.filter((q, i) => filled(q, answers[i])).length
 
-    const submit = () => {
-        const graded = Q.map((q, i) => ({ q, v: answers[i], note: notes[i], ok: grade(q, answers[i]) }))
-        setResults(graded)
-        window.scrollTo(0, 0)
 
+    const saveScore = (numCorrect) => {
         setSaveStatus('saving')
         setSaveError('')
         axios
-            .post(
-                `${API_BASE}/worksheet/submit-marks`,
-                {
-                    accessCode: homework.access_code,
-                    numCorrect: graded.filter((r) => r.ok).length,
-                },
-                { withCredentials: true }
-            )
+            .post(`${API_BASE}/worksheet/submit-marks`,
+                { accessCode: homework.access_code, numCorrect },
+                { withCredentials: true })
             .then(() => setSaveStatus('saved'))
             .catch((err) => {
                 console.error('Error saving worksheet score:', err)
                 setSaveError(err.response?.data?.error || err.message || '')
                 setSaveStatus('error')
             })
+    }
+
+    const submit = () => {
+        const graded = Q.map((q, i) => ({ q, v: answers[i], note: notes[i], ok: grade(q, answers[i]) }))
+        setResults(graded)
+        window.scrollTo(0, 0)
+        saveScore(graded.filter((r) => r.ok).length)
     }
     const retry = () => {
         setAnswers({})
@@ -1669,14 +1668,22 @@ const Worksheet = ({ homework, onExit }) => {
                 <div className="hgt-q">
                     <div className="hgt-score">{score} / {Q.length}</div>
                     <p className="hgt-sub">
-                        {pct}% ·{' '}
-                        {pct >= 80 ? 'Strong work.' : pct >= 60 ? 'Good effort. Review the ones marked wrong.' : 'Keep practising. Check the correct answers below.'}
-                    </p>
-                    <p className="hgt-sub">
                         {saveStatus === 'saving' && 'Saving your score…'}
                         {saveStatus === 'saved' && 'Score saved'}
-                        {saveStatus === 'error' && `Couldn't save your score${saveError ? ` (${saveError})` : ''}`}
                     </p>
+
+                    {saveStatus === 'error' && (
+                        <div role="alert">
+                            <p><b>Your score didn't save.</b> Press Retry. If it still fails, send this message to your tutor before leaving this page:</p>
+                            <p style={{ userSelect: 'all', border: '1px dashed currentColor', borderRadius: 6, padding: 10 }}>
+                                My score didn't save. Worksheet: {homework.access_code}. Score: {score}/{Q.length}. Error: {saveError || 'unknown'}
+                            </p>
+                            <button onClick={() => saveScore(score)}>Retry saving</button>{' '}
+                            <button className="hgt-alt" onClick={() => navigator.clipboard.writeText(
+                                `My score didn't save. Worksheet: ${homework.access_code}. Score: ${score}/${Q.length}. Error: ${saveError || 'unknown'}`
+                            )}>Copy message</button>
+                        </div>
+                    )}
                 </div>
                 <div className="hgt-bar">
                     <button onClick={() => downloadFile(`${homework.access_code}-results.html`, buildDownload(Q, homework, results))}>Download results</button>

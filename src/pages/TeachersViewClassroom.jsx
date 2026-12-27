@@ -24,7 +24,18 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 
-const api = axios.create({ baseURL: import.meta.env.VITE_BACKEND_URL, withCredentials: true });
+import StudentHistory from "./StudentHistory";
+
+
+
+const API_BASE =
+    import.meta.env.VITE_ENVIRONMENT === "DEVELOPMENT"
+        ? "http://localhost:3000"
+        : "https://mathamagic-backend.vercel.app";
+
+const api = axios.create({ baseURL: API_BASE, withCredentials: true });
+
+const BAD_RESPONSE = "Unexpected response from the server.";
 
 const card = "bg-white border border-gray-200 rounded-xl p-4";
 const input = "border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white text-gray-800";
@@ -59,7 +70,7 @@ function ScoreChart({ bars, target }) {
                                 </>
                             )}
                             {b.dot != null && <circle cx={x} cy={y(b.dot)} r="6" fill="#111827" stroke="#fff" strokeWidth="2" />}
-                            <text x={x} y="228" fontSize="11" textAnchor="middle" fill="#374151">{b.label.slice(0, 13)}</text>
+                            <text x={x} y="228" fontSize="11" textAnchor="middle" fill="#374151">{String(b.label ?? "").slice(0, 13)}</text>
                             <text x={x} y="242" fontSize="10" textAnchor="middle" fill="#9ca3af">{b.note}</text>
                         </g>
                     );
@@ -90,6 +101,7 @@ const TeacherViewDashboard = () => {
     const [saved, setSaved] = useState("");
     const loadedPrefs = useRef("");
     const current = useRef("");
+    const [tab, setTab] = useState("overview");
     current.current = classroomId;
 
     const fail = (e) => setError(e.response?.data?.error || "That didn't work. Check your connection and try again.");
@@ -98,6 +110,7 @@ const TeacherViewDashboard = () => {
         try {
             const res = await api.get("/teacher/view-classroom", { params: { classroom_id: id } });
             if (current.current !== id) return; // teacher switched classes meanwhile
+            if (!res.data?.classroom) return setError(BAD_RESPONSE);
             setData(res.data);
             if (loadedPrefs.current !== id) {
                 const prefs = res.data.classroom.dashboard_prefs || {};
@@ -111,7 +124,11 @@ const TeacherViewDashboard = () => {
 
     useEffect(() => {
         api.get("/teacher/classrooms")
-            .then(({ data }) => { setClassrooms(data); setClassroomId(data[0]?.id || ""); })
+            .then(({ data }) => {
+                if (!Array.isArray(data)) return setError(BAD_RESPONSE);
+                setClassrooms(data);
+                setClassroomId(data[0]?.id || "");
+            })
             .catch(fail);
     }, []);
 
@@ -128,7 +145,7 @@ const TeacherViewDashboard = () => {
         if (query.trim().length < 2) return;
         const t = setTimeout(() => {
             api.get("/teacher/search-students", { params: { classroom_id: classroomId, q: query } })
-                .then((r) => !stale && setMatches(r.data))
+                .then((r) => !stale && setMatches(Array.isArray(r.data) ? r.data : []))
                 .catch(fail);
         }, 300);
         return () => { stale = true; clearTimeout(t); };
@@ -151,6 +168,7 @@ const TeacherViewDashboard = () => {
         setBusy(true); setError("");
         try {
             const { data: room } = await api.post("/teacher/classrooms", { name: newName });
+            if (!room?.id) return setError(BAD_RESPONSE);
             setClassrooms((list) => [...list, room]);
             setClassroomId(room.id);
             setNewName("");
@@ -162,6 +180,9 @@ const TeacherViewDashboard = () => {
 
     const students = data?.students || [];
     const assignments = data?.assignments || [];
+    const library = data?.library || [];
+    const attendance = data?.attendance || [];
+    const finalExams = data?.finalExams || {};
     const cid = { classroom_id: classroomId };
     const isOn = (id) => selected === null || selected.includes(id);
     const shown = assignments.filter((a) => isOn(a.id));
@@ -183,12 +204,12 @@ const TeacherViewDashboard = () => {
             note: `${all.length}/${g.items.length * students.length} done`,
         };
     });
-    const examBars = students.filter((s) => data?.finalExams[s.id]).map((s) => ({
-        key: s.id, label: s.name, value: Math.round(data.finalExams[s.id].total_score),
+    const examBars = students.filter((s) => finalExams[s.id]).map((s) => ({
+        key: s.id, label: s.name, value: Math.round(finalExams[s.id].total_score),
     }));
 
     const attendanceRate = (id) => {
-        const rows = data.attendance.filter((a) => a.student_id === id);
+        const rows = attendance.filter((a) => a.student_id === id);
         return rows.length ? `${Math.round((rows.filter((a) => a.status !== "absent").length / rows.length) * 100)}%` : "–";
     };
 
@@ -217,161 +238,178 @@ const TeacherViewDashboard = () => {
 
             {data && (
                 <>
-                    <section className={card}>
-                        <h2 className="font-bold text-gray-800 mb-3">Homework performance</h2>
-                        <div className="flex flex-wrap gap-3 mb-3 text-sm text-gray-700">
-                            {assignments.map((a) => (
-                                <label key={a.id} className="flex items-center gap-1">
-                                    <input type="checkbox" checked={isOn(a.id)} onChange={() => toggle(a.id)} />
-                                    {a.topic_name} ({a.access_code})
-                                </label>
-                            ))}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-3 mb-3 text-sm text-gray-700">
-                            <label className="flex items-center gap-1">
-                                <input type="checkbox" checked={byTopic} onChange={(e) => setByTopic(e.target.checked)} />
-                                Group by topic
-                            </label>
-                            <label>Target %{" "}
-                                <input type="number" min="0" max="100" className={`${input} w-20`} value={target}
-                                    onChange={(e) => { setTarget(Number(e.target.value)); setSaved(""); }} />
-                            </label>
-                            <select className={input} aria-label="Highlight a student" value={highlight} onChange={(e) => setHighlight(e.target.value)}>
-                                <option value="">Class average only</option>
-                                {students.map((s) => <option key={s.id} value={s.id}>Also show {s.name}</option>)}
-                            </select>
-                            <button className={button} disabled={busy} onClick={async () => {
-                                const ok = await mutate(() => api.patch("/teacher/preferences", {
-                                    ...cid, target_score: target, dashboard_prefs: { selected, byTopic },
-                                }));
-                                if (ok) setSaved("View saved");
-                            }}>Save view</button>
-                            <span aria-live="polite" className="text-green-700">{saved}</span>
-                        </div>
-                        <ScoreChart bars={homeworkBars} target={target} />
-                    </section>
+                    <nav className="flex gap-2 border-b border-gray-200">
+                        {[["overview", "Overview"], ["history", "Homework history"]].map(([key, label]) => (
+                            <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)}
+                                className={`px-4 py-2 text-sm font-bold border-b-2 ${tab === key ? "border-[#5d3fd3] text-[#5d3fd3]" : "border-transparent text-gray-500"}`}>
+                                {label}
+                            </button>
+                        ))}
+                    </nav>
 
-                    <section className={card}>
-                        <h2 className="font-bold text-gray-800 mb-3">Assigned curriculum</h2>
-                        <div className="flex flex-wrap gap-2 mb-3">
-                            <select className={input} aria-label="Worksheet" value={hwId} onChange={(e) => setHwId(e.target.value)}>
-                                <option value="">Choose a worksheet</option>
-                                {data.library.map((h) => <option key={h.id} value={h.id}>Grade {h.grade}: {h.topic_name} ({h.access_code})</option>)}
-                            </select>
-                            <input type="date" className={input} aria-label="Due date" value={due} onChange={(e) => setDue(e.target.value)} />
-                            <button className={button} disabled={busy || !hwId || !due} onClick={async () => {
-                                const id = Number(hwId);
-                                const ok = await mutate(() => api.post("/teacher/assign-homework", {
-                                    ...cid, homework_id: id, due_at: new Date(`${due}T23:59:59`).toISOString(),
-                                }));
-                                if (ok) { setSelected((s) => (s && !s.includes(id) ? [...s, id] : s)); setHwId(""); }
-                            }}>Assign</button>
-                        </div>
-                        <ul className="divide-y divide-gray-100 text-sm text-gray-700">
-                            {assignments.map((a) => {
-                                const missing = students.filter((s) => a.scores[s.id] == null);
-                                const overdue = new Date(a.due_at) < new Date();
-                                return (
-                                    <li key={a.id} className="py-2 flex flex-wrap gap-x-4">
-                                        <b>{a.topic_name}</b>
-                                        <span>Due {new Date(a.due_at).toLocaleDateString()}</span>
-                                        <span className={overdue && missing.length ? "text-red-600" : "text-gray-500"}>
-                                            {missing.length ? `${overdue ? "Missing" : "Not yet in"}: ${missing.map((s) => s.name).join(", ")}` : students.length ? "Everyone submitted" : ""}
-                                        </span>
-                                        <button className="ml-auto text-red-600" disabled={busy}
-                                            onClick={() => mutate(() => api.delete("/teacher/assign-homework", { params: { ...cid, homework_id: a.id } }))}>
-                                            Unassign
-                                        </button>
-                                    </li>
-                                );
-                            })}
-                            {!assignments.length && <li className="py-2 text-gray-500">Assign a worksheet to start tracking it.</li>}
-                        </ul>
-                    </section>
+                    {tab === "history" && (
+                        <StudentHistory key={classroomId} api={api} classroomId={classroomId} students={students} target={target} />
+                    )}
 
-                    <section className={card}>
-                        <h2 className="font-bold text-gray-800 mb-3">Students</h2>
-                        <input className={`${input} w-full max-w-md`} placeholder="Add a student by name or email"
-                            value={query} onChange={(e) => setQuery(e.target.value)} />
-                        {matches.length > 0 && (
-                            <ul className="max-w-md border border-gray-200 rounded-lg mt-1 text-sm">
-                                {matches.map((m) => (
-                                    <li key={m.id}>
-                                        <button className="w-full text-left px-3 py-2 text-gray-700 hover:bg-indigo-50" disabled={busy}
-                                            onClick={async () => {
-                                                if (await mutate(() => api.post("/teacher/add-student", { ...cid, student_id: m.id }))) setQuery("");
-                                            }}>
-                                            Add {m.name}, grade {m.grade || "not set"} ({m.email})
-                                        </button>
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-
-                        <div className="flex flex-wrap items-center gap-3 my-3 text-sm text-gray-700">
-                            <label>Attendance for <input type="date" className={input} value={date} onChange={(e) => setDate(e.target.value)} /></label>
-                            <button className={button} disabled={busy || !date || !Object.keys(marks).length}
-                                onClick={() => mutate(() => api.put("/teacher/attendance", {
-                                    ...cid, session_date: date,
-                                    records: Object.entries(marks).map(([student_id, status]) => ({ student_id, status })),
-                                }))}>Save attendance</button>
-                        </div>
-
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-sm text-gray-700 whitespace-nowrap">
-                                <thead>
-                                    <tr className="text-left text-gray-500">
-                                        <th className="p-2">Student</th><th className="p-2">This date</th><th className="p-2">Attendance</th>
-                                        <th className="p-2">Final exam</th>
-                                        {shown.map((a) => <th key={a.id} className="p-2">{a.access_code}</th>)}
-                                        <th />
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {students.map((s) => (
-                                        <tr key={s.id} className="border-t border-gray-100">
-                                            <td className="p-2 font-semibold">{s.name}</td>
-                                            <td className="p-2">
-                                                <select className={input} aria-label={`Attendance for ${s.name}`} value={marks[s.id] || ""}
-                                                    onChange={(e) => setMarks((m) => {
-                                                        const next = { ...m, [s.id]: e.target.value };
-                                                        if (!e.target.value) delete next[s.id];
-                                                        return next;
-                                                    })}>
-                                                    <option value="">Not marked</option>
-                                                    <option value="present">Present</option>
-                                                    <option value="late">Late</option>
-                                                    <option value="absent">Absent</option>
-                                                </select>
-                                            </td>
-                                            <td className="p-2">{attendanceRate(s.id)}</td>
-                                            <td className="p-2">{data.finalExams[s.id] ? `${Math.round(data.finalExams[s.id].total_score)}%` : "–"}</td>
-                                            {shown.map((a) => {
-                                                const v = a.scores[s.id];
-                                                return (
-                                                    <td key={a.id} className={`p-2 ${v != null && v < target ? "text-red-600 font-semibold" : ""}`}>
-                                                        {v == null ? "–" : `${v}%${a.onTime[s.id] ? "" : " (late)"}`}
-                                                    </td>
-                                                );
-                                            })}
-                                            <td className="p-2">
-                                                <button className="text-red-600" disabled={busy} onClick={() => {
-                                                    if (window.confirm(`Remove ${s.name} from this class?`))
-                                                        mutate(() => api.delete("/teacher/remove-student", { params: { ...cid, student_id: s.id } }));
-                                                }}>Remove</button>
-                                            </td>
-                                        </tr>
+                    {tab === "overview" && (
+                        <>
+                            <section className={card}>
+                                <h2 className="font-bold text-gray-800 mb-3">Homework performance</h2>
+                                <div className="flex flex-wrap gap-3 mb-3 text-sm text-gray-700">
+                                    {assignments.map((a) => (
+                                        <label key={a.id} className="flex items-center gap-1">
+                                            <input type="checkbox" checked={isOn(a.id)} onChange={() => toggle(a.id)} />
+                                            {a.topic_name} ({a.access_code})
+                                        </label>
                                     ))}
-                                </tbody>
-                            </table>
-                            {!students.length && <p className="text-sm text-gray-500 p-2">Search above to add your first student.</p>}
-                        </div>
-                    </section>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-3 mb-3 text-sm text-gray-700">
+                                    <label className="flex items-center gap-1">
+                                        <input type="checkbox" checked={byTopic} onChange={(e) => setByTopic(e.target.checked)} />
+                                        Group by topic
+                                    </label>
+                                    <label>Target %{" "}
+                                        <input type="number" min="0" max="100" className={`${input} w-20`} value={target}
+                                            onChange={(e) => { setTarget(Number(e.target.value)); setSaved(""); }} />
+                                    </label>
+                                    <select className={input} aria-label="Highlight a student" value={highlight} onChange={(e) => setHighlight(e.target.value)}>
+                                        <option value="">Class average only</option>
+                                        {students.map((s) => <option key={s.id} value={s.id}>Also show {s.name}</option>)}
+                                    </select>
+                                    <button className={button} disabled={busy} onClick={async () => {
+                                        const ok = await mutate(() => api.patch("/teacher/preferences", {
+                                            ...cid, target_score: target, dashboard_prefs: { selected, byTopic },
+                                        }));
+                                        if (ok) setSaved("View saved");
+                                    }}>Save view</button>
+                                    <span aria-live="polite" className="text-green-700">{saved}</span>
+                                </div>
+                                <ScoreChart bars={homeworkBars} target={target} />
+                            </section>
 
-                    <section className={card}>
-                        <h2 className="font-bold text-gray-800 mb-3">Latest final exam scores</h2>
-                        <ScoreChart bars={examBars} target={target} />
-                    </section>
+                            <section className={card}>
+                                <h2 className="font-bold text-gray-800 mb-3">Assigned curriculum</h2>
+                                <div className="flex flex-wrap gap-2 mb-3">
+                                    <select className={input} aria-label="Worksheet" value={hwId} onChange={(e) => setHwId(e.target.value)}>
+                                        <option value="">Choose a worksheet</option>
+                                        {library.map((h) => <option key={h.id} value={h.id}>Grade {h.grade}: {h.topic_name} ({h.access_code})</option>)}
+                                    </select>
+                                    <input type="date" className={input} aria-label="Due date" value={due} onChange={(e) => setDue(e.target.value)} />
+                                    <button className={button} disabled={busy || !hwId || !due} onClick={async () => {
+                                        const id = Number(hwId);
+                                        const ok = await mutate(() => api.post("/teacher/assign-homework", {
+                                            ...cid, homework_id: id, due_at: new Date(`${due}T23:59:59`).toISOString(),
+                                        }));
+                                        if (ok) { setSelected((s) => (s && !s.includes(id) ? [...s, id] : s)); setHwId(""); }
+                                    }}>Assign</button>
+                                </div>
+                                <ul className="divide-y divide-gray-100 text-sm text-gray-700">
+                                    {assignments.map((a) => {
+                                        const missing = students.filter((s) => a.scores[s.id] == null);
+                                        const overdue = new Date(a.due_at) < new Date();
+                                        return (
+                                            <li key={a.id} className="py-2 flex flex-wrap gap-x-4">
+                                                <b>{a.topic_name}</b>
+                                                <span>Due {new Date(a.due_at).toLocaleDateString()}</span>
+                                                <span className={overdue && missing.length ? "text-red-600" : "text-gray-500"}>
+                                                    {missing.length ? `${overdue ? "Missing" : "Not yet in"}: ${missing.map((s) => s.name).join(", ")}` : students.length ? "Everyone submitted" : ""}
+                                                </span>
+                                                <button className="ml-auto text-red-600" disabled={busy}
+                                                    onClick={() => mutate(() => api.delete("/teacher/assign-homework", { params: { ...cid, homework_id: a.id } }))}>
+                                                    Unassign
+                                                </button>
+                                            </li>
+                                        );
+                                    })}
+                                    {!assignments.length && <li className="py-2 text-gray-500">Assign a worksheet to start tracking it.</li>}
+                                </ul>
+                            </section>
+
+                            <section className={card}>
+                                <h2 className="font-bold text-gray-800 mb-3">Students</h2>
+                                <input className={`${input} w-full max-w-md`} placeholder="Add a student by name or email"
+                                    value={query} onChange={(e) => setQuery(e.target.value)} />
+                                {matches.length > 0 && (
+                                    <ul className="max-w-md border border-gray-200 rounded-lg mt-1 text-sm">
+                                        {matches.map((m) => (
+                                            <li key={m.id}>
+                                                <button className="w-full text-left px-3 py-2 text-gray-700 hover:bg-indigo-50" disabled={busy}
+                                                    onClick={async () => {
+                                                        if (await mutate(() => api.post("/teacher/add-student", { ...cid, student_id: m.id }))) setQuery("");
+                                                    }}>
+                                                    Add {m.name}, grade {m.grade || "not set"} ({m.email})
+                                                </button>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+
+                                <div className="flex flex-wrap items-center gap-3 my-3 text-sm text-gray-700">
+                                    <label>Attendance for <input type="date" className={input} value={date} onChange={(e) => setDate(e.target.value)} /></label>
+                                    <button className={button} disabled={busy || !date || !Object.keys(marks).length}
+                                        onClick={() => mutate(() => api.put("/teacher/attendance", {
+                                            ...cid, session_date: date,
+                                            records: Object.entries(marks).map(([student_id, status]) => ({ student_id, status })),
+                                        }))}>Save attendance</button>
+                                </div>
+
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-sm text-gray-700 whitespace-nowrap">
+                                        <thead>
+                                            <tr className="text-left text-gray-500">
+                                                <th className="p-2">Student</th><th className="p-2">This date</th><th className="p-2">Attendance</th>
+                                                <th className="p-2">Final exam</th>
+                                                {shown.map((a) => <th key={a.id} className="p-2">{a.access_code}</th>)}
+                                                <th />
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {students.map((s) => (
+                                                <tr key={s.id} className="border-t border-gray-100">
+                                                    <td className="p-2 font-semibold">{s.name}</td>
+                                                    <td className="p-2">
+                                                        <select className={input} aria-label={`Attendance for ${s.name}`} value={marks[s.id] || ""}
+                                                            onChange={(e) => setMarks((m) => {
+                                                                const next = { ...m, [s.id]: e.target.value };
+                                                                if (!e.target.value) delete next[s.id];
+                                                                return next;
+                                                            })}>
+                                                            <option value="">Not marked</option>
+                                                            <option value="present">Present</option>
+                                                            <option value="late">Late</option>
+                                                            <option value="absent">Absent</option>
+                                                        </select>
+                                                    </td>
+                                                    <td className="p-2">{attendanceRate(s.id)}</td>
+                                                    <td className="p-2">{finalExams[s.id] ? `${Math.round(finalExams[s.id].total_score)}%` : "–"}</td>
+                                                    {shown.map((a) => {
+                                                        const v = a.scores[s.id];
+                                                        return (
+                                                            <td key={a.id} className={`p-2 ${v != null && v < target ? "text-red-600 font-semibold" : ""}`}>
+                                                                {v == null ? "–" : `${v}%${a.onTime[s.id] ? "" : " (late)"}`}
+                                                            </td>
+                                                        );
+                                                    })}
+                                                    <td className="p-2">
+                                                        <button className="text-red-600" disabled={busy} onClick={() => {
+                                                            if (window.confirm(`Remove ${s.name} from this class?`))
+                                                                mutate(() => api.delete("/teacher/remove-student", { params: { ...cid, student_id: s.id } }));
+                                                        }}>Remove</button>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                    {!students.length && <p className="text-sm text-gray-500 p-2">Search above to add your first student.</p>}
+                                </div>
+                            </section>
+
+                            <section className={card}>
+                                <h2 className="font-bold text-gray-800 mb-3">Latest final exam scores</h2>
+                                <ScoreChart bars={examBars} target={target} />
+                            </section>
+                        </>
+                    )}
                 </>
             )}
         </div>

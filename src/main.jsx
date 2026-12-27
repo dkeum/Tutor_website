@@ -6,7 +6,7 @@ import "./index.css";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner"
-
+import LoggedInLayout from "./components/LoggedInLayout";
 
 
 import store from "./app/store";
@@ -95,6 +95,8 @@ const HomeWorkGroupLoggedInPerformance = lazy(() => import("./pages/HomeWorkGrou
 
 const TrackingLeads = lazy(() => import("./pages/TrackLeads"))
 
+const TeachersViewDashboard = lazy(() => import("./pages/TeachersViewClassroom"))
+
 const Loader = () => (
   <div className="flex justify-center items-center h-screen">
     <Loader2 className="animate-spin w-10 h-10 text-gray-600" />
@@ -169,6 +171,17 @@ createRoot(document.getElementById("root")).render(
                 element={
                   <ProtectedRoute>
                     <TrackingLeads />
+                  </ProtectedRoute>
+                }
+              />
+
+              <Route
+                path="/teacher/dashboard"
+                element={
+                  <ProtectedRoute>
+                    <LoggedInLayout bare requireSubscription={false}>
+                      <TeachersViewDashboard />
+                    </LoggedInLayout>
                   </ProtectedRoute>
                 }
               />

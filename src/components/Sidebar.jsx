@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
+import axios from 'axios';
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   LayoutDashboard, BookOpenCheck, SquarePen,
@@ -10,9 +11,9 @@ import {
   BookOpenIcon,
   Target,
   ClipboardCheck,
+  Users,
 } from 'lucide-react';
 import { useSelector } from 'react-redux';
-import { path } from 'd3';
 
 const sideNavItems = [
   { path: "/showpersonaldata", icon: <LayoutDashboard size={20} />, label: "Dashboard", hasSubMenu: true },
@@ -33,6 +34,39 @@ const dashboardSubItems = [
   { path: "/homework/logged-in/performance", icon: <ClipboardCheck size={16} />, label: "Worksheet Performance" },
   { path: "/final-exam-prep", icon: <FileText size={16} />, label: "Final Exam Prep" },
 ];
+
+// Only shown to teachers
+const teacherSubItem = { path: "/teacher/dashboard", icon: <Users size={16} />, label: "My Classes" };
+
+// Remembers the answer so the link doesn't flicker between pages
+const teacherCache = new Map();
+
+const useIsTeacher = (userKey) => {
+  const [isTeacher, setIsTeacher] = useState(teacherCache.get(userKey) ?? false);
+
+  useEffect(() => {
+    let stale = false;
+    setIsTeacher(teacherCache.get(userKey) ?? false);
+    if (!userKey) return;
+
+    axios
+      .get(`${import.meta.env.VITE_BACKEND_URL}/teacher/classrooms`, { withCredentials: true })
+      .then(() => {
+        teacherCache.set(userKey, true);
+        if (!stale) setIsTeacher(true);
+      })
+      .catch((err) => {
+        // Only 401/403 means "not a teacher"; keep the last answer on network errors
+        if (![401, 403].includes(err.response?.status)) return;
+        teacherCache.set(userKey, false);
+        if (!stale) setIsTeacher(false);
+      });
+
+    return () => { stale = true; };
+  }, [userKey]);
+
+  return isTeacher;
+};
 
 const PLAN_LABELS = {
   free: "Self-Study",
@@ -58,10 +92,11 @@ const Sidebar = () => {
   const days_remaining = useSelector(s => s.personDetail?.days_remaining) ?? 0;
   const subscription_status = useSelector(s => s.personDetail?.subscription_status) ?? "inactive";
   const className = useSelector(s => s.personDetail?.class);
-  const profile_picture = useSelector((state) => state.personDetail.profile_pic);
+  const profile_picture = useSelector((state) => state.personDetail?.profile_pic);
   const userInitials = studentName ? studentName[0].toUpperCase() : "?";
 
-
+  const isTeacher = useIsTeacher(studentName);
+  const subItems = isTeacher ? [teacherSubItem, ...dashboardSubItems] : dashboardSubItems;
 
   const safePlanType = plan_type.toLowerCase();
   const planLabel = PLAN_LABELS[safePlanType] ?? "Self-Study";
@@ -72,7 +107,7 @@ const Sidebar = () => {
   const isPathActive = (path) => location.pathname === path;
   const isDashboardActive =
     location.pathname === "/showpersonaldata" ||
-    dashboardSubItems.some(sub => location.pathname === sub.path);
+    subItems.some(sub => location.pathname === sub.path);
 
   const toggleSubMenu = (e) => {
     e.preventDefault();
@@ -147,7 +182,7 @@ const Sidebar = () => {
 
               {item.hasSubMenu && isDashboardOpen && (
                 <div className="flex flex-col gap-0.5 pl-9 pr-1 mt-1 border-l-2 border-slate-100 ml-5">
-                  {dashboardSubItems.map((subItem) => {
+                  {subItems.map((subItem) => {
                     const isSubActive = isPathActive(subItem.path);
                     return (
                       <Link
