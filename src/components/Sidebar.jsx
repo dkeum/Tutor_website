@@ -23,7 +23,6 @@ const sideNavItems = [
   { path: "/settings", icon: <Settings size={20} />, label: "Settings" },
   { path: "/drill/logged-in", icon: <DrillIcon size={20} />, label: "Drills" },
   { path: "/homework/logged-in", icon: <BookOpenIcon size={20} />, label: "Worksheets" },
-
 ];
 
 const dashboardSubItems = [
@@ -35,31 +34,44 @@ const dashboardSubItems = [
   { path: "/final-exam-prep", icon: <FileText size={16} />, label: "Final Exam Prep" },
 ];
 
-// Only shown to teachers
-const teacherSubItem = { path: "/teacher/dashboard", icon: <Users size={16} />, label: "My Classes" };
+// Teachers see the first, everyone else sees the second
+const teacherNavItem = { path: "/teacher/dashboard", icon: <Users size={20} />, label: "Teacher View" };
+const classroomNavItem = { path: "/my-classroom", icon: <GraduationCap size={20} />, label: "My Classroom" };
 
 // Remembers the answer so the link doesn't flicker between pages
 const teacherCache = new Map();
 
+// null = not known yet
 const useIsTeacher = (userKey) => {
-  const [isTeacher, setIsTeacher] = useState(teacherCache.get(userKey) ?? false);
+  const [isTeacher, setIsTeacher] = useState(teacherCache.get(userKey) ?? null);
 
   useEffect(() => {
     let stale = false;
-    setIsTeacher(teacherCache.get(userKey) ?? false);
+    setIsTeacher(teacherCache.get(userKey) ?? null);
     if (!userKey) return;
 
+    const remember = (value) => {
+      teacherCache.set(userKey, value);
+      if (!stale) setIsTeacher(value);
+    };
+
+
+    // console.log("backend URL:", import.meta.env.VITE_ENVIRONMENT === "DEVELOPMENT" ? "http://localhost:3000" : "https://mathamagic-backend.vercel.app");
+
+    const backend_api = import.meta.env.VITE_ENVIRONMENT === "DEVELOPMENT" ? "http://localhost:3000" : "https://mathamagic-backend.vercel.app";
+
+
     axios
-      .get(`${import.meta.env.VITE_BACKEND_URL}/teacher/classrooms`, { withCredentials: true })
-      .then(() => {
-        teacherCache.set(userKey, true);
-        if (!stale) setIsTeacher(true);
+      .get(`${backend_api}/teacher/me`, { withCredentials: true })
+      .then((res) => {
+        console.log("teacher/me", res.data);
+        remember(res.data?.is_teacher === true);
       })
       .catch((err) => {
-        // Only 401/403 means "not a teacher"; keep the last answer on network errors
-        if (![401, 403].includes(err.response?.status)) return;
-        teacherCache.set(userKey, false);
-        if (!stale) setIsTeacher(false);
+        const status = err.response?.status;
+        console.warn("teacher/me failed", status, err.response?.data);
+        // 401 = not authenticated, which says nothing about the role
+        if (status === 403) remember(false);
       });
 
     return () => { stale = true; };
@@ -96,7 +108,10 @@ const Sidebar = () => {
   const userInitials = studentName ? studentName[0].toUpperCase() : "?";
 
   const isTeacher = useIsTeacher(studentName);
-  const subItems = isTeacher ? [teacherSubItem, ...dashboardSubItems] : dashboardSubItems;
+  const [dashboardItem, ...otherItems] = sideNavItems;
+  // Show neither item until we know, so teachers don't see "My Classroom" flash
+  const roleItems = isTeacher === null ? [] : [isTeacher ? teacherNavItem : classroomNavItem];
+  const navItems = [dashboardItem, ...roleItems, ...otherItems];
 
   const safePlanType = plan_type.toLowerCase();
   const planLabel = PLAN_LABELS[safePlanType] ?? "Self-Study";
@@ -107,7 +122,7 @@ const Sidebar = () => {
   const isPathActive = (path) => location.pathname === path;
   const isDashboardActive =
     location.pathname === "/showpersonaldata" ||
-    subItems.some(sub => location.pathname === sub.path);
+    dashboardSubItems.some(sub => location.pathname === sub.path);
 
   const toggleSubMenu = (e) => {
     e.preventDefault();
@@ -154,7 +169,7 @@ const Sidebar = () => {
       </div>
 
       <nav className="flex flex-col gap-1 select-none overflow-y-auto max-h-[calc(100vh-380px)] pr-1">
-        {sideNavItems.map((item) => {
+        {navItems.map((item) => {
           const isActive = item.hasSubMenu ? isDashboardActive : isPathActive(item.path);
           return (
             <div key={item.label} className="flex flex-col w-full">
@@ -182,7 +197,7 @@ const Sidebar = () => {
 
               {item.hasSubMenu && isDashboardOpen && (
                 <div className="flex flex-col gap-0.5 pl-9 pr-1 mt-1 border-l-2 border-slate-100 ml-5">
-                  {subItems.map((subItem) => {
+                  {dashboardSubItems.map((subItem) => {
                     const isSubActive = isPathActive(subItem.path);
                     return (
                       <Link

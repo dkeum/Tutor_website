@@ -14,6 +14,7 @@ import { Provider } from "react-redux";
 
 import ProtectedRoute from "./components/ProtectRoute.jsx";
 import { AuthProvider } from "./hook/useAuthSession.jsx";
+
 // import "katex/dist/katex.min.css";
 
 
@@ -96,6 +97,9 @@ const HomeWorkGroupLoggedInPerformance = lazy(() => import("./pages/HomeWorkGrou
 const TrackingLeads = lazy(() => import("./pages/TrackLeads"))
 
 const TeachersViewDashboard = lazy(() => import("./pages/TeachersViewClassroom"))
+
+
+const MyClassroomStudent = lazy(() => import("./pages/MyClassroomStudent"))
 
 const Loader = () => (
   <div className="flex justify-center items-center h-screen">
@@ -223,6 +227,16 @@ createRoot(document.getElementById("root")).render(
                   </ProtectedRoute>
                 }
               />
+
+              <Route
+                path="/my-classroom"
+                element={
+                  <ProtectedRoute>
+                    <MyClassroomStudent />
+                  </ProtectedRoute>
+                }
+              />
+
               <Route
                 path="/knowledge-tree"
                 element={
