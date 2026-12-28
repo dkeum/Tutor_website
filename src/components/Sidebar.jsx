@@ -64,7 +64,7 @@ const useIsTeacher = (userKey) => {
     axios
       .get(`${backend_api}/teacher/me`, { withCredentials: true })
       .then((res) => {
-        console.log("teacher/me", res.data);
+        // console.log("teacher/me", res.data);
         remember(res.data?.is_teacher === true);
       })
       .catch((err) => {

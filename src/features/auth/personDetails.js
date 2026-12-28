@@ -79,6 +79,8 @@ export const personDetailSlice = createSlice({
       // weekly goal (sidebar tracker)
       state.timeGoals = p.timeCommitment ?? 0;
       state.actual_time_goal = p.actual_time_commitment ?? 0;
+      state.email = p.email ?? state.email;
+      // console.log("this is the meail state", state.email)
 
       // activity + topics
       state.loginInfo = p.github_activity ?? [];
@@ -91,7 +93,7 @@ export const personDetailSlice = createSlice({
 
       // subscription
       state.plan_type = p.plan_type ?? "free";
-      
+
       state.ai_credits = p.ai_credits ?? 0;
       state.subscription_status = p.subscription_status ?? "inactive";
       state.is_on_trial = p.is_on_trial ?? false;
@@ -99,7 +101,7 @@ export const personDetailSlice = createSlice({
       state.class = p.class ?? '';
 
 
-            // daily free-usage tracking (video / homework / step-by-step)
+      // daily free-usage tracking (video / homework / step-by-step)
       state.last_free_video_at = p.last_free_video_at ?? null;
       state.video_free_available_today = p.video_free_available_today ?? true;
 
@@ -111,11 +113,11 @@ export const personDetailSlice = createSlice({
 
       state.class_ID = p.Class_ID ?? 1;
 
-    
+
       // console.log(state.class_ID)
     },
 
-    setCredits: (state,action) =>{
+    setCredits: (state, action) => {
       state.ai_credits = action.payload.ai_credits
     },
 

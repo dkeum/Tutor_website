@@ -1621,7 +1621,9 @@ const Worksheet = ({ homework, onExit }) => {
     const setNote = (i, v) => setNotes((n) => ({ ...n, [i]: v }))
     const answered = Q.filter((q, i) => filled(q, answers[i])).length
 
-    const reduxEmail = useSelector((state) => state.persondetails?.email)
+    const reduxEmail = useSelector(s => s.personDetail?.email) || ""
+
+    console.log(reduxEmail, 'reduxEmail')
     const [typedEmail, setTypedEmail] = useState('')
     const email = (reduxEmail || typedEmail).trim()
 
