@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import axios from 'axios'
 import LoggedInLayout from '../components/LoggedInLayout' // <- adjust path
+import { supabase } from '../db/supabaseclient'
 
 const API_BASE =
     import.meta.env.VITE_ENVIRONMENT === 'DEVELOPMENT'
@@ -87,15 +88,29 @@ const MyClassroomStudent = () => {
 
     useEffect(() => {
         let stale = false
-        axios
-            .get(`${API_BASE}/student/my-classroom`, { withCredentials: true })
-            .then(({ data }) => {
+
+        const load = async () => {
+            try {
+                const { data: { session } } = await supabase.auth.getSession()
+                if (!session) {
+                    if (!stale) setError('Please log in again.')
+                    return
+                }
+
+                const { data } = await axios.get(`${API_BASE}/student/my-classroom`, {
+                    headers: { Authorization: `Bearer ${session.access_token}` },
+                    withCredentials: true,
+                })
                 if (stale) return
                 if (!Array.isArray(data?.classrooms)) return setError('Unexpected response from the server.')
                 setClassrooms(data.classrooms)
                 setClassroomId(data.classrooms[0]?.id || '')
-            })
-            .catch((err) => !stale && setError(err.response?.data?.error || "Couldn't load your classroom. Please refresh."))
+            } catch (err) {
+                if (!stale) setError(err.response?.data?.error || "Couldn't load your classroom. Please refresh.")
+            }
+        }
+
+        load()
         return () => { stale = true }
     }, [])
 
