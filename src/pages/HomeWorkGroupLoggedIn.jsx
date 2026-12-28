@@ -1460,9 +1460,12 @@ function GraphField({ q, value, onChange }) {
 
 function MultiField({ q, value, onChange }) {
     const fields = getMultiFields(q)
-    const current = Array.isArray(value) ? value : {}
+    const current = value || {}
+
+    // console.log('render', q.q.slice(0, 20), JSON.stringify(value))   // add
 
     const updateField = (idx, key, nextVal) => {
+        // console.log('update', idx, key, nextVal)
         if (Array.isArray(value)) {
             const copy = [...value]
             copy[idx] = nextVal
