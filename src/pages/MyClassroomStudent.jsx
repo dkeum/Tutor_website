@@ -1,8 +1,30 @@
+/**
+ * MyClassroomStudent.jsx
+ * 
+ * This page displays the student's classroom information, including upcoming and past homework assignments,
+ * as well as a chart of class marks. It fetches data from the backend API and handles user interactions.
+ * 
+ * 
+ * For each grade, it would be nice to show the schedule. What comin up next and what's been covered. 
+ * 
+ */
+
+
+
+
+
+
+
+
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import axios from 'axios'
 import LoggedInLayout from '../components/LoggedInLayout' // <- adjust path
 import { supabase } from '../db/supabaseclient'
+
+
+import CurriculumSchedule from './CurriculumSchedule'
+
 
 const API_BASE =
     import.meta.env.VITE_ENVIRONMENT === 'DEVELOPMENT'
@@ -13,6 +35,7 @@ const RED = '#dc2626'
 const PURPLE = '#5d3fd3'
 const card = 'bg-white border border-gray-200 rounded-xl p-4'
 const formatDate = (d) => new Date(d).toLocaleDateString([], { dateStyle: 'medium' })
+
 
 // One bar per submitted mark. No names: red is you, purple is everyone else.
 function MarksChart({ scores }) {
@@ -150,6 +173,7 @@ const MyClassroomStudent = () => {
                         <p className="text-sm text-gray-500">
                             Do your worksheets on the <Link className="text-indigo-600 underline" to="/homework/logged-in">Worksheets page</Link> using the code shown.
                         </p>
+                        <CurriculumSchedule curriculum={room.curriculum} schedule={room.schedule} assignments={assignments} />
                         <HomeworkTable title="Upcoming homework" rows={upcoming} empty="No upcoming homework." />
                         <HomeworkTable title="Past homework" rows={past} empty="No past homework yet." past />
 

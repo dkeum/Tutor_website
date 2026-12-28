@@ -25,6 +25,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 
 import StudentHistory from "./StudentHistory";
+import CurriculumPlanner from "./CurriculumPlanner";
+import { supabase } from "../db/supabaseclient";
 
 
 
@@ -34,6 +36,12 @@ const API_BASE =
         : "https://mathamagic-backend.vercel.app";
 
 const api = axios.create({ baseURL: API_BASE, withCredentials: true });
+
+api.interceptors.request.use(async (config) => {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session) config.headers.Authorization = `Bearer ${session.access_token}`;
+    return config;
+});
 
 const BAD_RESPONSE = "Unexpected response from the server.";
 
@@ -239,13 +247,19 @@ const TeacherViewDashboard = () => {
             {data && (
                 <>
                     <nav className="flex gap-2 border-b border-gray-200">
-                        {[["overview", "Overview"], ["history", "Homework history"]].map(([key, label]) => (
+                        {[["overview", "Overview"], ["history", "Homework history"], ["curriculum", "Curriculum"]].map(([key, label]) => (
                             <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)}
                                 className={`px-4 py-2 text-sm font-bold border-b-2 ${tab === key ? "border-[#5d3fd3] text-[#5d3fd3]" : "border-transparent text-gray-500"}`}>
                                 {label}
                             </button>
                         ))}
                     </nav>
+
+                    {tab === "curriculum" && (
+                        <CurriculumPlanner key={classroomId} api={api} classroom={data.classroom}
+                            assignments={assignments} busy={busy}
+                            save={(body) => mutate(() => api.patch("/teacher/curriculum", { ...cid, ...body }))} />
+                    )}
 
                     {tab === "history" && (
                         <StudentHistory key={classroomId} api={api} classroomId={classroomId} students={students} target={target} />
