@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import axios from 'axios';
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { supabase } from '../db/supabaseclient';
 import {
   LayoutDashboard, BookOpenCheck, SquarePen,
   GraduationCap, Settings, ChevronRight, ChevronDown,
@@ -42,40 +43,44 @@ const classroomNavItem = { path: "/my-classroom", icon: <GraduationCap size={20}
 const teacherCache = new Map();
 
 // null = not known yet
-const useIsTeacher = (userKey) => {
-  const [isTeacher, setIsTeacher] = useState(teacherCache.get(userKey) ?? null);
+// null = not known yet
+const useIsTeacher = (email) => {
+  const [isTeacher, setIsTeacher] = useState(teacherCache.get(email) ?? null);
 
   useEffect(() => {
     let stale = false;
-    setIsTeacher(teacherCache.get(userKey) ?? null);
-    if (!userKey) return;
+    setIsTeacher(teacherCache.get(email) ?? null);
 
-    const remember = (value) => {
-      teacherCache.set(userKey, value);
-      if (!stale) setIsTeacher(value);
+    const check = async () => {
+      // the session also covers a refresh, when Redux is still empty
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+      const userKey = email || session.user.email;
+
+      const base = import.meta.env.VITE_ENVIRONMENT === "DEVELOPMENT"
+        ? "http://localhost:3000"
+        : "https://mathamagic-backend.vercel.app";
+
+      const remember = (value) => {
+        teacherCache.set(userKey, value);
+        if (!stale) setIsTeacher(value);
+      };
+
+      try {
+        const res = await axios.get(`${base}/teacher/me`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          withCredentials: true,
+        });
+        remember(res.data?.is_teacher === true);
+      } catch (err) {
+        console.warn("teacher/me failed", err.response?.status, err.response?.data);
+        if (err.response?.status === 403) remember(false);
+      }
     };
 
-
-    // console.log("backend URL:", import.meta.env.VITE_ENVIRONMENT === "DEVELOPMENT" ? "http://localhost:3000" : "https://mathamagic-backend.vercel.app");
-
-    const backend_api = import.meta.env.VITE_ENVIRONMENT === "DEVELOPMENT" ? "http://localhost:3000" : "https://mathamagic-backend.vercel.app";
-
-
-    axios
-      .get(`${backend_api}/teacher/me`, { withCredentials: true })
-      .then((res) => {
-        // console.log("teacher/me", res.data);
-        remember(res.data?.is_teacher === true);
-      })
-      .catch((err) => {
-        const status = err.response?.status;
-        console.warn("teacher/me failed", status, err.response?.data);
-        // 401 = not authenticated, which says nothing about the role
-        if (status === 403) remember(false);
-      });
-
+    check();
     return () => { stale = true; };
-  }, [userKey]);
+  }, [email]);
 
   return isTeacher;
 };
@@ -107,7 +112,8 @@ const Sidebar = () => {
   const profile_picture = useSelector((state) => state.personDetail?.profile_pic);
   const userInitials = studentName ? studentName[0].toUpperCase() : "?";
 
-  const isTeacher = useIsTeacher(studentName);
+  const email = useSelector(s => s.personDetail?.email) || "";
+  const isTeacher = useIsTeacher(email);
   const [dashboardItem, ...otherItems] = sideNavItems;
   // Show neither item until we know, so teachers don't see "My Classroom" flash
   const roleItems = isTeacher === null ? [] : [isTeacher ? teacherNavItem : classroomNavItem];
