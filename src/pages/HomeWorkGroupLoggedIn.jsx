@@ -5,23 +5,13 @@ import './HomeworkGroupTutoring.css'
 import { supabase } from '../db/supabaseclient' // <- adjust to wherever your browser Supabase client lives
 import LoggedInLayout from '../components/LoggedInLayout' // <- adjust path
 import axios from 'axios'
+import { useSelector } from 'react-redux'
 
 const API_BASE =
     import.meta.env.VITE_ENVIRONMENT === 'DEVELOPMENT'
         ? 'http://localhost:3000'
         : 'https://mathamagic-backend.vercel.app'
 
-// GRADE 8:
-// CODES: FRAC8, FDP8, DECOPS8, GEOM8, GEOM8B
-
-// GRADE 9
-// CODES: SQRT9 , EXPO9, POLY9, LINREL9
-
-// GRADE 10
-// CODES: SLOPE10 (4.1), ROC10 (4.2), LINFN10 (4.3), FACT10
-
-// GRADE 11
-// CODES: SEQ11, FUNC11
 
 // QUESTION TYPES ADDED FOR FUNC11
 //  choice : dropdown built from q.opts, graded by exact match with q.a
@@ -1631,13 +1621,28 @@ const Worksheet = ({ homework, onExit }) => {
     const setNote = (i, v) => setNotes((n) => ({ ...n, [i]: v }))
     const answered = Q.filter((q, i) => filled(q, answers[i])).length
 
+    const reduxEmail = useSelector((state) => state.persondetails?.email)
+    const [typedEmail, setTypedEmail] = useState('')
+    const email = (reduxEmail || typedEmail).trim()
+
+    const emailInput = !reduxEmail && (
+        <input
+            type="email"
+            className="hgt-wide"
+            placeholder="Your account email"
+            aria-label="Your account email"
+            value={typedEmail}
+            onChange={(e) => setTypedEmail(e.target.value)}
+        />
+    )
+
 
     const saveScore = (numCorrect) => {
         setSaveStatus('saving')
         setSaveError('')
         axios
             .post(`${API_BASE}/worksheet/submit-marks`,
-                { accessCode: homework.access_code, numCorrect },
+                { accessCode: homework.access_code, numCorrect, email },
                 { withCredentials: true })
             .then(() => setSaveStatus('saved'))
             .catch((err) => {
@@ -1681,6 +1686,7 @@ const Worksheet = ({ homework, onExit }) => {
                             <p style={{ userSelect: 'all', border: '1px dashed currentColor', borderRadius: 6, padding: 10 }}>
                                 My score didn't save. Worksheet: {homework.access_code}. Score: {score}/{Q.length}. Error: {saveError || 'unknown'}
                             </p>
+                            {emailInput}{' '}
                             <button onClick={() => saveScore(score)}>Retry saving</button>{' '}
                             <button className="hgt-alt" onClick={() => navigator.clipboard.writeText(
                                 `My score didn't save. Worksheet: ${homework.access_code}. Score: ${score}/${Q.length}. Error: ${saveError || 'unknown'}`
@@ -1753,6 +1759,7 @@ const Worksheet = ({ homework, onExit }) => {
                 ))}
             </div>
             <div className="hgt-bar">
+                {emailInput}
                 <button onClick={submit}>Submit</button>
                 <span className="hgt-msg">
                     {answered} of {Q.length} answered{answered < Q.length ? '. Blank answers count as incorrect.' : ''}
