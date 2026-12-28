@@ -73,7 +73,7 @@ const useIsTeacher = (email) => {
         });
         remember(res.data?.is_teacher === true);
       } catch (err) {
-        console.warn("teacher/me failed", err.response?.status, err.response?.data);
+        // console.warn("teacher/me failed", err.response?.status, err.response?.data);
         if (err.response?.status === 403) remember(false);
       }
     };
